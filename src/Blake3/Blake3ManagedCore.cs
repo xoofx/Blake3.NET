@@ -46,6 +46,16 @@ internal static partial class Blake3ManagedCore
                 return 16;
             }
 
+            if (Avx2.IsSupported || AdvSimd.Arm64.IsSupported)
+            {
+                return 8;
+            }
+
+            if (Sse2.IsSupported)
+            {
+                return 4;
+            }
+
             var degree = Vector<uint>.Count;
             return Vector.IsHardwareAccelerated && degree is 4 or 8 ? degree : 1;
         }
@@ -69,6 +79,91 @@ internal static partial class Blake3ManagedCore
         11, 15,  5,  0,  1,  9,  8,  6, 14, 10,  2, 12,  3,  4,  7, 13,
     ];
 
+    [InlineArray(8)]
+    private struct ChainingValueBuffer
+    {
+        private uint _e0;
+    }
+
+    [InlineArray(16)]
+    private struct BlockWordsBuffer
+    {
+        private uint _e0;
+    }
+
+    [InlineArray(64)]
+    private struct OutputBlockBuffer
+    {
+        private byte _e0;
+    }
+
+    [InlineArray(16 * 8)]
+    private struct WideChainingValuesBuffer
+    {
+        private uint _e0;
+    }
+
+    [InlineArray(2 * 16 * 8)]
+    private struct ChildChainingValuesBuffer
+    {
+        private uint _e0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyToZeroedBlock(ref byte src, int length, ref byte dst)
+    {
+        if (Avx512F.IsSupported)
+        {
+            Unsafe.WriteUnaligned(ref dst, Vector512<byte>.Zero);
+        }
+        else if (Avx.IsSupported)
+        {
+            Unsafe.WriteUnaligned(ref dst, Vector256<byte>.Zero);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 32), Vector256<byte>.Zero);
+        }
+        else
+        {
+            Unsafe.WriteUnaligned(ref dst, Vector128<byte>.Zero);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 16), Vector128<byte>.Zero);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 32), Vector128<byte>.Zero);
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, 48), Vector128<byte>.Zero);
+        }
+
+        if (length >= 32)
+        {
+            Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<Vector256<byte>>(ref src));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, length - 32),
+                Unsafe.ReadUnaligned<Vector256<byte>>(ref Unsafe.Add(ref src, length - 32)));
+        }
+        else if (length >= 16)
+        {
+            Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<Vector128<byte>>(ref src));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, length - 16),
+                Unsafe.ReadUnaligned<Vector128<byte>>(ref Unsafe.Add(ref src, length - 16)));
+        }
+        else if (length >= 8)
+        {
+            Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<ulong>(ref src));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, length - 8),
+                Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, length - 8)));
+        }
+        else if (length >= 4)
+        {
+            Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<uint>(ref src));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, length - 4),
+                Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, length - 4)));
+        }
+        else if (length > 0)
+        {
+            dst = src;
+            if (length >= 2)
+            {
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, length - 2),
+                    Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, length - 2)));
+            }
+        }
+    }
+
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void Compress(
@@ -82,20 +177,24 @@ internal static partial class Blake3ManagedCore
         // Prefer architecture-specific single-block compression, then portable SIMD, then scalar.
         if (AdvSimd.Arm64.IsSupported)
         {
-            CompressScalarArm64(chainingValue, blockWords, counter, blockLength, flags, output);
-        }
-        else if (Sse41.IsSupported)
-        {
-            ref var chainingValueWord = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(chainingValue);
-            ref var blockWord = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(blockWords);
-            ref var outputWord = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(output);
-            CompressSse41(
-                ref chainingValueWord,
-                ref blockWord,
+            CompressScalarArm64(
+                ref MemoryMarshal.GetReference(chainingValue),
+                ref MemoryMarshal.GetReference(blockWords),
                 counter,
                 blockLength,
                 flags,
-                ref outputWord,
+                ref MemoryMarshal.GetReference(output),
+                output.Length);
+        }
+        else if (Sse41.IsSupported)
+        {
+            CompressSse41(
+                ref MemoryMarshal.GetReference(chainingValue),
+                ref MemoryMarshal.GetReference(blockWords),
+                counter,
+                blockLength,
+                flags,
+                ref MemoryMarshal.GetReference(output),
                 output.Length);
         }
         else if (Vector128.IsHardwareAccelerated)
@@ -116,8 +215,48 @@ internal static partial class Blake3ManagedCore
             throw new ArgumentOutOfRangeException(nameof(input));
         }
 
-        Span<uint> chainingValue = stackalloc uint[8];
-        Span<uint> blockWords = stackalloc uint[16];
+        if (output.Length == OutputLength && BitConverter.IsLittleEndian)
+        {
+            if (Sse41.IsSupported)
+            {
+                HashChunk32Sse41(
+                    ref MemoryMarshal.GetReference(InitializationVector),
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length,
+                    0,
+                    0,
+                    ChunkEnd | Root,
+                    ref Unsafe.As<byte, uint>(ref MemoryMarshal.GetReference(output)));
+                return;
+            }
+
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                HashChunk32ScalarArm64(
+                    ref MemoryMarshal.GetReference(InitializationVector),
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length,
+                    0,
+                    0,
+                    ChunkEnd | Root,
+                    ref Unsafe.As<byte, uint>(ref MemoryMarshal.GetReference(output)));
+                return;
+            }
+        }
+
+        HashSingleChunkFallback(input, output);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void HashSingleChunkFallback(ReadOnlySpan<byte> input, Span<byte> output)
+    {
+        ChainingValueBuffer chainingValueBuffer;
+        BlockWordsBuffer blockWordsBuffer;
+        Unsafe.SkipInit(out chainingValueBuffer);
+        Unsafe.SkipInit(out blockWordsBuffer);
+        Span<uint> chainingValue = chainingValueBuffer;
+        Span<uint> blockWords = blockWordsBuffer;
         InitializationVector.CopyTo(chainingValue);
         var blockFlags = ChunkStart;
 
@@ -128,7 +267,7 @@ internal static partial class Blake3ManagedCore
                 // Complete little-endian blocks can be loaded directly without staging words.
                 Compress(
                     chainingValue,
-                    System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(input[..BlockLength]),
+                    MemoryMarshal.Cast<byte, uint>(input[..BlockLength]),
                     0,
                     BlockLength,
                     blockFlags,
@@ -146,16 +285,21 @@ internal static partial class Blake3ManagedCore
 
         if (BitConverter.IsLittleEndian)
         {
-            blockWords.Clear();
-            input.CopyTo(MemoryMarshal.AsBytes(blockWords));
+            CopyToZeroedBlock(
+                ref MemoryMarshal.GetReference(input),
+                input.Length,
+                ref Unsafe.As<uint, byte>(ref MemoryMarshal.GetReference(blockWords)));
         }
         else
         {
-            Span<byte> finalBlock = stackalloc byte[BlockLength];
+            OutputBlockBuffer finalBlockBuffer;
+            Unsafe.SkipInit(out finalBlockBuffer);
+            Span<byte> finalBlock = finalBlockBuffer;
             finalBlock.Clear();
             input.CopyTo(finalBlock);
             BytesToWords(finalBlock, blockWords);
         }
+
         var flags = ChunkEnd | Root | blockFlags;
 
         if (output.Length == OutputLength)
@@ -165,8 +309,12 @@ internal static partial class Blake3ManagedCore
             return;
         }
 
-        Span<uint> compressionOutput = stackalloc uint[16];
-        Span<byte> outputBlock = stackalloc byte[BlockLength];
+        BlockWordsBuffer compressionOutputBuffer;
+        OutputBlockBuffer outputBlockBuffer;
+        Unsafe.SkipInit(out compressionOutputBuffer);
+        Unsafe.SkipInit(out outputBlockBuffer);
+        Span<uint> compressionOutput = compressionOutputBuffer;
+        Span<byte> outputBlock = outputBlockBuffer;
         ulong outputCounter = 0;
         while (!output.IsEmpty)
         {
@@ -190,7 +338,9 @@ internal static partial class Blake3ManagedCore
             throw new ArgumentOutOfRangeException(nameof(input));
         }
 
-        Span<uint> chainingValues = stackalloc uint[16 * 8];
+        WideChainingValuesBuffer chainingValuesBuffer;
+        Unsafe.SkipInit(out chainingValuesBuffer);
+        Span<uint> chainingValues = chainingValuesBuffer;
         var chainingValueCount = CompressSubtreeWide(input, InitializationVector, 0, 0, chainingValues);
         while (chainingValueCount > 2)
         {
@@ -198,17 +348,41 @@ internal static partial class Blake3ManagedCore
                 chainingValues,
                 chainingValueCount,
                 InitializationVector,
-                0);
+                0,
+                chainingValues);
         }
 
-        Span<uint> outputWords = stackalloc uint[16];
-        Span<byte> outputBlock = stackalloc byte[BlockLength];
+        if (output.Length == OutputLength && BitConverter.IsLittleEndian)
+        {
+            Compress(
+                InitializationVector,
+                chainingValues[..16],
+                0,
+                BlockLength,
+                Parent | Root,
+                MemoryMarshal.Cast<byte, uint>(output));
+            return;
+        }
+
+        WriteRootOutputFallback(chainingValues[..16], output);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteRootOutputFallback(ReadOnlySpan<uint> rootBlockWords, Span<byte> output)
+    {
+        BlockWordsBuffer outputWordsBuffer;
+        OutputBlockBuffer outputBlockBuffer;
+        Unsafe.SkipInit(out outputWordsBuffer);
+        Unsafe.SkipInit(out outputBlockBuffer);
+        Span<uint> outputWords = outputWordsBuffer;
+        Span<byte> outputBlock = outputBlockBuffer;
         ulong outputBlockCounter = 0;
         while (!output.IsEmpty)
         {
             Compress(
                 InitializationVector,
-                chainingValues[..16],
+                rootBlockWords,
                 outputBlockCounter,
                 BlockLength,
                 Parent | Root,
@@ -219,6 +393,32 @@ internal static partial class Blake3ManagedCore
             output = output[take..];
             outputBlockCounter = unchecked(outputBlockCounter + 1);
         }
+    }
+
+    [SkipLocalsInit]
+    internal static void CompressSubtreeToChainingValue(
+        ReadOnlySpan<byte> input,
+        ReadOnlySpan<uint> keyWords,
+        ulong chunkCounter,
+        uint flags,
+        Span<uint> output)
+    {
+        WideChainingValuesBuffer chainingValuesBuffer;
+        Unsafe.SkipInit(out chainingValuesBuffer);
+        Span<uint> chainingValues = chainingValuesBuffer;
+        var count = CompressSubtreeWide(input, keyWords, chunkCounter, flags, chainingValues);
+        if (count == 1)
+        {
+            chainingValues[..8].CopyTo(output);
+            return;
+        }
+
+        while (count > 2)
+        {
+            count = CompressParentsParallel(chainingValues, count, keyWords, flags, chainingValues);
+        }
+
+        Compress(keyWords, chainingValues[..16], 0, BlockLength, flags | Parent, output[..8]);
     }
 
     [SkipLocalsInit]
@@ -235,9 +435,24 @@ internal static partial class Blake3ManagedCore
             return CompressChunksParallel(input, keyWords, chunkCounter, flags, output);
         }
 
+        return CompressSubtreeWideSplit(input, keyWords, chunkCounter, flags, output);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CompressSubtreeWideSplit(
+        ReadOnlySpan<byte> input,
+        ReadOnlySpan<uint> keyWords,
+        ulong chunkCounter,
+        uint flags,
+        Span<uint> output)
+    {
+        var simdDegree = SimdChunkDegree;
         var leftLength = LeftSubtreeLength(input.Length);
         var degree = Math.Max(simdDegree, 2);
-        Span<uint> childChainingValues = stackalloc uint[2 * 16 * 8];
+        ChildChainingValuesBuffer childChainingValuesBuffer;
+        Unsafe.SkipInit(out childChainingValuesBuffer);
+        Span<uint> childChainingValues = childChainingValuesBuffer;
         var leftOutput = childChainingValues[..(degree * 8)];
         var rightOutput = childChainingValues.Slice(degree * 8, degree * 8);
         var leftCount = CompressSubtreeWide(
@@ -261,9 +476,7 @@ internal static partial class Blake3ManagedCore
         }
 
         var childCount = leftCount + rightCount;
-        var outputCount = CompressParentsParallel(childChainingValues, childCount, keyWords, flags);
-        childChainingValues[..(outputCount * 8)].CopyTo(output);
-        return outputCount;
+        return CompressParentsParallel(childChainingValues, childCount, keyWords, flags, output);
     }
 
     [SkipLocalsInit]
@@ -280,10 +493,65 @@ internal static partial class Blake3ManagedCore
 
         // The 16-way AVX-512 kernel is tried first. The platform-width dispatcher then selects
         // Arm64, AVX2, SSE2, or the portable Vector<T> implementation.
-        if (completeChunkCount == 16 &&
-            TryHash16Chunks(input, keyWords, chunkCounter, flags, output))
+        if (Avx512F.IsSupported && completeChunkCount >= 9)
         {
-            hashedChunkCount = 16;
+            if (completeChunkCount == 16)
+            {
+                TryHash16Chunks(input, keyWords, chunkCounter, flags, output);
+            }
+            else
+            {
+                HashMany16Chunks(input, completeChunkCount, keyWords, chunkCounter, flags, output);
+            }
+
+            hashedChunkCount = completeChunkCount;
+        }
+        else if (Avx2.IsSupported && completeChunkCount is >= 5 and <= 8)
+        {
+            if (completeChunkCount == 8)
+            {
+                Hash8ChunksAvx2(input, keyWords, chunkCounter, flags, output);
+            }
+            else
+            {
+                HashMany8ChunksAvx2(input, completeChunkCount, keyWords, chunkCounter, flags, output);
+            }
+
+            hashedChunkCount = completeChunkCount;
+        }
+        else if (Sse2.IsSupported && completeChunkCount is >= 2 and <= 4)
+        {
+            if (completeChunkCount == 4)
+            {
+                Hash4ChunksX86(input, keyWords, chunkCounter, flags, output);
+            }
+            else
+            {
+                HashMany4ChunksX86(input, completeChunkCount, keyWords, chunkCounter, flags, output);
+            }
+
+            hashedChunkCount = completeChunkCount;
+        }
+        else if (AdvSimd.Arm64.IsSupported && completeChunkCount is >= 2 and <= 8)
+        {
+            if (completeChunkCount == 8)
+            {
+                Hash8ChunksArm64(input, keyWords, chunkCounter, flags, output);
+            }
+            else if (completeChunkCount >= 5)
+            {
+                HashMany8ChunksArm64(input, completeChunkCount, keyWords, chunkCounter, flags, output);
+            }
+            else if (completeChunkCount == 4)
+            {
+                Hash4ChunksArm64(input, keyWords, chunkCounter, flags, output);
+            }
+            else
+            {
+                HashMany4ChunksArm64(input, completeChunkCount, keyWords, chunkCounter, flags, output);
+            }
+
+            hashedChunkCount = completeChunkCount;
         }
         else if (completeChunkCount >= Vector<uint>.Count)
         {
@@ -321,54 +589,48 @@ internal static partial class Blake3ManagedCore
     }
 
     [SkipLocalsInit]
-    internal static void HashChunkGroup(
+    internal static void HashChunkChainingValue(
         ReadOnlySpan<byte> input,
         ReadOnlySpan<uint> keyWords,
         ulong chunkCounter,
         uint flags,
-        int chunkCount,
         Span<uint> output)
     {
-        if (chunkCount == 1)
+        if (BitConverter.IsLittleEndian)
         {
-            HashChunkChainingValue(input, keyWords, chunkCounter, flags, output);
-            return;
-        }
-
-        Span<uint> chainingValues = stackalloc uint[16 * 8];
-        var usedChainingValues = chainingValues[..(chunkCount * 8)];
-        var hashedChunkCount = chunkCount == 16 &&
-            TryHash16Chunks(input, keyWords, chunkCounter, flags, usedChainingValues)
-                ? 16
-                : TryHashVectorChunks(input, keyWords, chunkCounter, flags, usedChainingValues);
-
-        if (hashedChunkCount != chunkCount)
-        {
-            for (var chunk = 0; chunk < chunkCount; chunk++)
+            if (Sse41.IsSupported)
             {
-                HashChunkChainingValue(
-                    input.Slice(chunk * ChunkLength, ChunkLength),
-                    keyWords,
-                    chunkCounter + (ulong)chunk,
+                HashChunk32Sse41(
+                    ref MemoryMarshal.GetReference(keyWords),
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length,
+                    chunkCounter,
                     flags,
-                    usedChainingValues.Slice(chunk * 8, 8));
+                    ChunkEnd,
+                    ref MemoryMarshal.GetReference(output));
+                return;
+            }
+
+            if (AdvSimd.Arm64.IsSupported)
+            {
+                HashChunk32ScalarArm64(
+                    ref MemoryMarshal.GetReference(keyWords),
+                    ref MemoryMarshal.GetReference(input),
+                    input.Length,
+                    chunkCounter,
+                    flags,
+                    ChunkEnd,
+                    ref MemoryMarshal.GetReference(output));
+                return;
             }
         }
 
-        ReduceChunkChainingValues(usedChainingValues, chunkCount, keyWords, flags);
-        usedChainingValues[..8].CopyTo(output);
-    }
-
-    [SkipLocalsInit]
-    private static void HashChunkChainingValue(
-        ReadOnlySpan<byte> input,
-        ReadOnlySpan<uint> keyWords,
-        ulong chunkCounter,
-        uint flags,
-        Span<uint> output)
-    {
-        Span<uint> chainingValue = stackalloc uint[8];
-        Span<uint> blockWords = stackalloc uint[16];
+        ChainingValueBuffer chainingValueBuffer;
+        BlockWordsBuffer blockWordsBuffer;
+        Unsafe.SkipInit(out chainingValueBuffer);
+        Unsafe.SkipInit(out blockWordsBuffer);
+        Span<uint> chainingValue = chainingValueBuffer;
+        Span<uint> blockWords = blockWordsBuffer;
         keyWords.CopyTo(chainingValue);
         var blocksCompressed = 0;
 
@@ -384,7 +646,7 @@ internal static partial class Blake3ManagedCore
             {
                 Compress(
                     chainingValue,
-                    System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(input[..BlockLength]),
+                    MemoryMarshal.Cast<byte, uint>(input[..BlockLength]),
                     chunkCounter,
                     BlockLength,
                     blockFlags,
@@ -402,16 +664,21 @@ internal static partial class Blake3ManagedCore
 
         if (BitConverter.IsLittleEndian)
         {
-            blockWords.Clear();
-            input.CopyTo(MemoryMarshal.AsBytes(blockWords));
+            CopyToZeroedBlock(
+                ref MemoryMarshal.GetReference(input),
+                input.Length,
+                ref Unsafe.As<uint, byte>(ref MemoryMarshal.GetReference(blockWords)));
         }
         else
         {
-            Span<byte> finalBlock = stackalloc byte[BlockLength];
+            OutputBlockBuffer finalBlockBuffer;
+            Unsafe.SkipInit(out finalBlockBuffer);
+            Span<byte> finalBlock = finalBlockBuffer;
             finalBlock.Clear();
             input.CopyTo(finalBlock);
             BytesToWords(finalBlock, blockWords);
         }
+
         var finalFlags = flags | ChunkEnd;
         if (blocksCompressed == 0)
         {
@@ -451,89 +718,53 @@ internal static partial class Blake3ManagedCore
         }
     }
 
-    /// <summary>Reduces a power-of-two group of chunk CVs to one subtree CV.</summary>
-    internal static void ReduceChunkChainingValues(
-        Span<uint> chainingValues,
-        int chunkCount,
-        ReadOnlySpan<uint> keyWords,
-        uint flags)
-    {
-        if (chunkCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(chunkCount))
-        {
-            throw new ArgumentOutOfRangeException(nameof(chunkCount));
-        }
-
-        while (chunkCount > 2)
-        {
-            var parentCount = chunkCount / 2;
-            if (parentCount > 4 ||
-                !TryCompress4ParentsArm64(chainingValues, parentCount, keyWords, flags))
-            {
-                if (parentCount <= Vector<uint>.Count)
-                {
-                    CompressParentsVector(chainingValues, parentCount, keyWords, flags);
-                }
-                else
-                {
-                    CompressParentsScalar(chainingValues, parentCount, keyWords, flags);
-                }
-            }
-
-            chunkCount = parentCount;
-        }
-
-        Span<uint> compressionOutput = stackalloc uint[16];
-        Compress(keyWords, chainingValues[..16], 0, BlockLength, flags | Parent, compressionOutput);
-        compressionOutput[..8].CopyTo(chainingValues);
-    }
-
     [SkipLocalsInit]
     private static int CompressParentsParallel(
-        Span<uint> childChainingValues,
+        ReadOnlySpan<uint> childChainingValues,
         int childCount,
         ReadOnlySpan<uint> keyWords,
-        uint flags)
+        uint flags,
+        Span<uint> output)
     {
         var parentCount = childCount / 2;
 
-        // Descend from the widest implementation to architecture-specific and portable fallbacks.
-        if (parentCount < 9 || !TryCompress16Parents(childChainingValues, parentCount, keyWords, flags))
+        if (parentCount == 1)
         {
-            var parentsCompressed = TryCompress4ParentsArm64(
-                childChainingValues,
-                parentCount,
-                keyWords,
-                flags);
-            if (!parentsCompressed)
-            {
-                parentsCompressed = parentCount >= 2 &&
-                                    TryCompress8Parents(childChainingValues, parentCount, keyWords, flags);
-            }
-            if (!parentsCompressed)
-            {
-                parentsCompressed = TryCompressParentsX86(childChainingValues, parentCount, keyWords, flags);
-            }
-
-            if (!parentsCompressed)
-            {
-                if (parentCount >= 2 &&
-                    Vector.IsHardwareAccelerated &&
-                    Vector<uint>.Count is 4 or 8 &&
-                    parentCount <= Vector<uint>.Count)
-                {
-                    CompressParentsVector(childChainingValues, parentCount, keyWords, flags);
-                }
-                else
-                {
-                    CompressParentsScalar(childChainingValues, parentCount, keyWords, flags);
-                }
-            }
+            Compress(keyWords, childChainingValues[..16], 0, BlockLength, flags | Parent, output[..8]);
+        }
+        else if (Avx512F.IsSupported && parentCount >= 9 &&
+            TryCompress16Parents(childChainingValues, parentCount, keyWords, flags, output))
+        {
+        }
+        else if (AdvSimd.Arm64.IsSupported &&
+            (parentCount > 4
+                ? TryCompress8ParentsArm64(childChainingValues, parentCount, keyWords, flags, output)
+                : TryCompress4ParentsArm64(childChainingValues, parentCount, keyWords, flags, output)))
+        {
+        }
+        else if (Avx2.IsSupported &&
+            TryCompress8Parents(childChainingValues, parentCount, keyWords, flags, output))
+        {
+        }
+        else if (Sse2.IsSupported &&
+            TryCompressParentsX86(childChainingValues, parentCount, keyWords, flags, output))
+        {
+        }
+        else if (Vector.IsHardwareAccelerated &&
+            Vector<uint>.Count is 4 or 8 &&
+            parentCount <= Vector<uint>.Count)
+        {
+            CompressParentsVector(childChainingValues, parentCount, keyWords, flags, output);
+        }
+        else
+        {
+            CompressParentsScalar(childChainingValues, parentCount, keyWords, flags, output);
         }
 
         if ((childCount & 1) != 0)
         {
             childChainingValues.Slice((childCount - 1) * 8, 8)
-                .CopyTo(childChainingValues.Slice(parentCount * 8, 8));
+                .CopyTo(output.Slice(parentCount * 8, 8));
             parentCount++;
         }
 

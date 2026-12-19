@@ -13,6 +13,73 @@ namespace Blake3;
 internal static partial class Blake3ManagedCore
 {
     [SkipLocalsInit]
+    internal static void HashChunk32Sse41(
+        ref uint keyWord,
+        ref byte input,
+        int inputLength,
+        ulong counter,
+        uint flags,
+        uint endFlags,
+        ref uint outputWord)
+    {
+        var cv0 = Vector128.LoadUnsafe(ref keyWord);
+        var cv1 = Vector128.LoadUnsafe(ref keyWord, 4);
+        var blockFlags = flags | ChunkStart;
+        BlockWordsBuffer blockBuffer;
+        Unsafe.SkipInit(out blockBuffer);
+
+        while (true)
+        {
+            ref var blockWord = ref Unsafe.As<BlockWordsBuffer, uint>(ref blockBuffer);
+            uint blockLen = BlockLength;
+            var currentFlags = blockFlags;
+            var isLast = inputLength <= BlockLength;
+            if (isLast)
+            {
+                currentFlags |= endFlags;
+                blockLen = (uint)inputLength;
+                if (inputLength < BlockLength)
+                {
+                    CopyToZeroedBlock(ref input, inputLength, ref Unsafe.As<uint, byte>(ref blockWord));
+                }
+                else
+                {
+                    blockWord = ref Unsafe.As<byte, uint>(ref input);
+                }
+            }
+            else
+            {
+                blockWord = ref Unsafe.As<byte, uint>(ref input);
+            }
+
+            CompressBlockSse41(
+                cv0,
+                cv1,
+                ref blockWord,
+                counter,
+                blockLen,
+                currentFlags,
+                out var row0,
+                out var row1,
+                out var row2,
+                out var row3);
+            cv0 = row0 ^ row2;
+            cv1 = row1 ^ row3;
+
+            if (isLast)
+            {
+                cv0.StoreUnsafe(ref outputWord);
+                cv1.StoreUnsafe(ref outputWord, 4);
+                return;
+            }
+
+            blockFlags = flags;
+            input = ref Unsafe.Add(ref input, BlockLength);
+            inputLength -= BlockLength;
+        }
+    }
+
+    [SkipLocalsInit]
     private static void CompressSse41(
         ref uint chainingValueWord,
         ref uint blockWord,
@@ -24,8 +91,40 @@ internal static partial class Blake3ManagedCore
     {
         var initialRow0 = Vector128.LoadUnsafe(ref chainingValueWord);
         var initialRow1 = Vector128.LoadUnsafe(ref chainingValueWord, 4);
-        var row0 = initialRow0;
-        var row1 = initialRow1;
+        CompressBlockSse41(
+            initialRow0,
+            initialRow1,
+            ref blockWord,
+            counter,
+            blockLength,
+            flags,
+            out var row0,
+            out var row1,
+            out var row2,
+            out var row3);
+
+        (row0 ^ row2).StoreUnsafe(ref outputWord);
+        (row1 ^ row3).StoreUnsafe(ref outputWord, 4);
+        if (outputLength >= 16)
+        {
+            (row2 ^ initialRow0).StoreUnsafe(ref outputWord, 8);
+            (row3 ^ initialRow1).StoreUnsafe(ref outputWord, 12);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CompressBlockSse41(
+        Vector128<uint> row0,
+        Vector128<uint> row1,
+        ref uint blockWord,
+        ulong counter,
+        uint blockLength,
+        uint flags,
+        out Vector128<uint> outRow0,
+        out Vector128<uint> outRow1,
+        out Vector128<uint> outRow2,
+        out Vector128<uint> outRow3)
+    {
         var row2 = Vector128.Create(0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au);
         var row3 = Vector128.Create((uint)counter, (uint)(counter >> 32), blockLength, flags);
         var message0 = Vector128.LoadUnsafe(ref blockWord);
@@ -65,13 +164,10 @@ internal static partial class Blake3ManagedCore
         PermuteMessageAndRoundSse41(ref row0, ref row1, ref row2, ref row3,
             ref message0, ref message1, ref message2, ref message3);
 
-        (row0 ^ row2).StoreUnsafe(ref outputWord);
-        (row1 ^ row3).StoreUnsafe(ref outputWord, 4);
-        if (outputLength >= 16)
-        {
-            (row2 ^ initialRow0).StoreUnsafe(ref outputWord, 8);
-            (row3 ^ initialRow1).StoreUnsafe(ref outputWord, 12);
-        }
+        outRow0 = row0;
+        outRow1 = row1;
+        outRow2 = row2;
+        outRow3 = row3;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -131,6 +227,24 @@ internal static partial class Blake3ManagedCore
         row2 = Sse2.Shuffle(row2, 0x93);
     }
 
+    [InlineArray(4)]
+    private struct Vector128x4
+    {
+        private Vector128<uint> _e0;
+    }
+
+    [InlineArray(8)]
+    private struct Vector128x8
+    {
+        private Vector128<uint> _e0;
+    }
+
+    [InlineArray(16)]
+    private struct Vector128x16
+    {
+        private Vector128<uint> _e0;
+    }
+
     private static int TryHashMany4X86(
         ReadOnlySpan<byte> input,
         ReadOnlySpan<uint> keyWords,
@@ -166,7 +280,7 @@ internal static partial class Blake3ManagedCore
     }
 
     [SkipLocalsInit]
-    private static int Hash4ChunksX86(
+    internal static int Hash4ChunksX86(
         ReadOnlySpan<byte> input,
         ReadOnlySpan<uint> keyWords,
         ulong chunkCounter,
@@ -175,27 +289,97 @@ internal static partial class Blake3ManagedCore
     {
         const int Degree = 4;
         var inputWords = MemoryMarshal.Cast<byte, uint>(input[..(Degree * ChunkLength)]);
-        Span<Vector128<uint>> chainingValues = stackalloc Vector128<uint>[8];
-        Span<Vector128<uint>> message = stackalloc Vector128<uint>[16];
-        ref var chainingValue = ref MemoryMarshal.GetReference(chainingValues);
-        ref var messageWord = ref MemoryMarshal.GetReference(message);
-        ref var inputWord = ref MemoryMarshal.GetReference(inputWords);
+        Vector128x8 chainingValuesBuffer;
+        Vector128x16 messageBuffer;
+        Vector128x4 row3Buffer;
+        Vector128x8 initBuffer;
+        Unsafe.SkipInit(out chainingValuesBuffer);
+        Unsafe.SkipInit(out messageBuffer);
+        Unsafe.SkipInit(out row3Buffer);
+        Unsafe.SkipInit(out initBuffer);
+        ref var initWord = ref Unsafe.As<Vector128x8, Vector128<uint>>(ref initBuffer);
+        InitBlockConstants4X86(ref initWord, chunkCounter);
+        Hash4ChunksX86Core(
+            ref MemoryMarshal.GetReference(inputWords),
+            ref MemoryMarshal.GetReference(keyWords),
+            flags,
+            ref MemoryMarshal.GetReference(output),
+            ref Unsafe.As<Vector128x8, Vector128<uint>>(ref chainingValuesBuffer),
+            ref Unsafe.As<Vector128x16, Vector128<uint>>(ref messageBuffer),
+            ref Unsafe.As<Vector128x4, Vector128<uint>>(ref row3Buffer),
+            ref initWord);
+        return Degree;
+    }
 
-        for (var index = 0; index < 8; index++)
-        {
-            Unsafe.Add(ref chainingValue, index) = Vector128.Create(keyWords[index]);
-        }
+    [SkipLocalsInit]
+    internal static void HashMany4ChunksX86(
+        ReadOnlySpan<byte> input,
+        int chunkCount,
+        ReadOnlySpan<uint> keyWords,
+        ulong chunkCounter,
+        uint flags,
+        Span<uint> output)
+    {
+        var inputWords = MemoryMarshal.Cast<byte, uint>(input[..(chunkCount * ChunkLength)]);
+        Vector128x8 chainingValuesBuffer;
+        Vector128x16 messageBuffer;
+        Vector128x4 row3Buffer;
+        Vector128x8 initBuffer;
+        Unsafe.SkipInit(out chainingValuesBuffer);
+        Unsafe.SkipInit(out messageBuffer);
+        Unsafe.SkipInit(out row3Buffer);
+        Unsafe.SkipInit(out initBuffer);
+        ref var initWord = ref Unsafe.As<Vector128x8, Vector128<uint>>(ref initBuffer);
+        InitBlockConstants4X86(ref initWord, chunkCounter);
+        HashMany4ChunksX86Core(
+            ref MemoryMarshal.GetReference(inputWords),
+            chunkCount,
+            ref MemoryMarshal.GetReference(keyWords),
+            flags,
+            ref MemoryMarshal.GetReference(output),
+            ref Unsafe.As<Vector128x8, Vector128<uint>>(ref chainingValuesBuffer),
+            ref Unsafe.As<Vector128x16, Vector128<uint>>(ref messageBuffer),
+            ref Unsafe.As<Vector128x4, Vector128<uint>>(ref row3Buffer),
+            ref initWord);
+    }
 
-        var counterLow = Vector128.Create(
-            (uint)chunkCounter, (uint)(chunkCounter + 1),
-            (uint)(chunkCounter + 2), (uint)(chunkCounter + 3));
-        var counterHigh = Vector128.Create(
-            (uint)(chunkCounter >> 32), (uint)((chunkCounter + 1) >> 32),
-            (uint)((chunkCounter + 2) >> 32), (uint)((chunkCounter + 3) >> 32));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void InitBlockConstants4X86(ref Vector128<uint> initWord, ulong chunkCounter)
+    {
+        initWord = Vector128.Create(0x6A09E667u);
+        Unsafe.Add(ref initWord, 1) = Vector128.Create(0xBB67AE85u);
+        Unsafe.Add(ref initWord, 2) = Vector128.Create(0x3C6EF372u);
+        Unsafe.Add(ref initWord, 3) = Vector128.Create(0xA54FF53Au);
+        Unsafe.Add(ref initWord, 4) = Vector128.Create((uint)chunkCounter) + Vector128.Create(0u, 1u, 2u, 3u);
+        Unsafe.Add(ref initWord, 5) = CreateCounterHigh4(chunkCounter);
+        Unsafe.Add(ref initWord, 6) = Vector128.Create((uint)BlockLength);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void Hash4ChunksX86Core(
+        ref uint inputWord,
+        ref uint keyWord,
+        uint flags,
+        ref uint outputWord,
+        ref Vector128<uint> chainingValue,
+        ref Vector128<uint> messageWord,
+        ref Vector128<uint> row3Word,
+        ref Vector128<uint> initWord)
+    {
+        chainingValue = Vector128.Create(keyWord);
+        Unsafe.Add(ref chainingValue, 1) = Vector128.Create(Unsafe.Add(ref keyWord, 1));
+        Unsafe.Add(ref chainingValue, 2) = Vector128.Create(Unsafe.Add(ref keyWord, 2));
+        Unsafe.Add(ref chainingValue, 3) = Vector128.Create(Unsafe.Add(ref keyWord, 3));
+        Unsafe.Add(ref chainingValue, 4) = Vector128.Create(Unsafe.Add(ref keyWord, 4));
+        Unsafe.Add(ref chainingValue, 5) = Vector128.Create(Unsafe.Add(ref keyWord, 5));
+        Unsafe.Add(ref chainingValue, 6) = Vector128.Create(Unsafe.Add(ref keyWord, 6));
+        Unsafe.Add(ref chainingValue, 7) = Vector128.Create(Unsafe.Add(ref keyWord, 7));
 
         for (var block = 0; block < ChunkLength / BlockLength; block++)
         {
-            LoadAndTranspose4X86(ref inputWord, block * 16, ref messageWord, 256);
+            LoadAndTranspose4X86(ref inputWord, ref messageWord, 256);
+            inputWord = ref Unsafe.Add(ref inputWord, 16);
             var blockFlags = flags;
             if (block == 0)
             {
@@ -207,61 +391,188 @@ internal static partial class Blake3ManagedCore
                 blockFlags |= ChunkEnd;
             }
 
-            Compress4X86(ref chainingValue, ref messageWord, in counterLow, in counterHigh, blockFlags);
+            Compress4X86Core(ref chainingValue, ref messageWord, ref initWord, blockFlags, ref row3Word);
         }
 
-        StoreTransposed4X86(ref chainingValue, output, Degree);
-        return Degree;
+        StoreTransposed4X86(ref chainingValue, ref outputWord, 4);
     }
 
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void HashMany4ChunksX86Core(
+        ref uint inputWord,
+        int chunkCount,
+        ref uint keyWord,
+        uint flags,
+        ref uint outputWord,
+        ref Vector128<uint> chainingValue,
+        ref Vector128<uint> messageWord,
+        ref Vector128<uint> row3Word,
+        ref Vector128<uint> initWord)
+    {
+        chainingValue = Vector128.Create(keyWord);
+        Unsafe.Add(ref chainingValue, 1) = Vector128.Create(Unsafe.Add(ref keyWord, 1));
+        Unsafe.Add(ref chainingValue, 2) = Vector128.Create(Unsafe.Add(ref keyWord, 2));
+        Unsafe.Add(ref chainingValue, 3) = Vector128.Create(Unsafe.Add(ref keyWord, 3));
+        Unsafe.Add(ref chainingValue, 4) = Vector128.Create(Unsafe.Add(ref keyWord, 4));
+        Unsafe.Add(ref chainingValue, 5) = Vector128.Create(Unsafe.Add(ref keyWord, 5));
+        Unsafe.Add(ref chainingValue, 6) = Vector128.Create(Unsafe.Add(ref keyWord, 6));
+        Unsafe.Add(ref chainingValue, 7) = Vector128.Create(Unsafe.Add(ref keyWord, 7));
+
+        nuint off1 = chunkCount > 1 ? 256u : 0u;
+        nuint off2 = chunkCount > 2 ? 512u : 0u;
+        nuint off3 = chunkCount > 3 ? 768u : 0u;
+
+        for (var block = 0; block < ChunkLength / BlockLength; block++)
+        {
+            Transpose4StoreX86(
+                Vector128.LoadUnsafe(ref inputWord), Vector128.LoadUnsafe(ref inputWord, off1),
+                Vector128.LoadUnsafe(ref inputWord, off2), Vector128.LoadUnsafe(ref inputWord, off3),
+                ref messageWord);
+            Transpose4StoreX86(
+                Vector128.LoadUnsafe(ref inputWord, 4), Vector128.LoadUnsafe(ref inputWord, off1 + 4),
+                Vector128.LoadUnsafe(ref inputWord, off2 + 4), Vector128.LoadUnsafe(ref inputWord, off3 + 4),
+                ref Unsafe.Add(ref messageWord, 4));
+            Transpose4StoreX86(
+                Vector128.LoadUnsafe(ref inputWord, 8), Vector128.LoadUnsafe(ref inputWord, off1 + 8),
+                Vector128.LoadUnsafe(ref inputWord, off2 + 8), Vector128.LoadUnsafe(ref inputWord, off3 + 8),
+                ref Unsafe.Add(ref messageWord, 8));
+            Transpose4StoreX86(
+                Vector128.LoadUnsafe(ref inputWord, 12), Vector128.LoadUnsafe(ref inputWord, off1 + 12),
+                Vector128.LoadUnsafe(ref inputWord, off2 + 12), Vector128.LoadUnsafe(ref inputWord, off3 + 12),
+                ref Unsafe.Add(ref messageWord, 12));
+            inputWord = ref Unsafe.Add(ref inputWord, 16);
+
+            var blockFlags = flags;
+            if (block == 0)
+            {
+                blockFlags |= ChunkStart;
+            }
+
+            if (block == (ChunkLength / BlockLength) - 1)
+            {
+                blockFlags |= ChunkEnd;
+            }
+
+            Compress4X86Core(ref chainingValue, ref messageWord, ref initWord, blockFlags, ref row3Word);
+        }
+
+        StoreTransposed4X86(ref chainingValue, ref outputWord, chunkCount);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> CreateCounterHigh4(ulong chunkCounter)
+    {
+        if ((uint)chunkCounter <= uint.MaxValue - 3)
+        {
+            return Vector128.Create((uint)(chunkCounter >> 32));
+        }
+
+        return CreateCounterHigh4Overflow(chunkCounter);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Vector128<uint> CreateCounterHigh4Overflow(ulong chunkCounter) =>
+        Vector128.Create(
+            (uint)(chunkCounter >> 32), (uint)((chunkCounter + 1) >> 32),
+            (uint)((chunkCounter + 2) >> 32), (uint)((chunkCounter + 3) >> 32));
+
+    [SkipLocalsInit]
     private static bool TryCompress4ParentsX86(
-        Span<uint> childChainingValues,
+        ReadOnlySpan<uint> childChainingValues,
         int parentCount,
         ReadOnlySpan<uint> keyWords,
-        uint flags)
+        uint flags,
+        Span<uint> output)
     {
         if (!Sse2.IsSupported || parentCount is < 1 or > 4)
         {
             return false;
         }
 
-        Span<Vector128<uint>> chainingValues = stackalloc Vector128<uint>[8];
-        Span<Vector128<uint>> message = stackalloc Vector128<uint>[16];
-        ref var chainingValue = ref MemoryMarshal.GetReference(chainingValues);
-        ref var messageWord = ref MemoryMarshal.GetReference(message);
-        ref var childWord = ref MemoryMarshal.GetReference(childChainingValues);
-
-        for (var index = 0; index < 8; index++)
-        {
-            Unsafe.Add(ref chainingValue, index) = Vector128.Create(keyWords[index]);
-        }
-
-        message.Clear();
-        for (nuint parent = 0; parent < (nuint)parentCount; parent++)
-        {
-            var childOffset = parent * 16;
-            Unsafe.Add(ref messageWord, parent) = Vector128.LoadUnsafe(ref childWord, childOffset);
-            Unsafe.Add(ref messageWord, parent + 4) = Vector128.LoadUnsafe(ref childWord, childOffset + 4);
-            Unsafe.Add(ref messageWord, parent + 8) = Vector128.LoadUnsafe(ref childWord, childOffset + 8);
-            Unsafe.Add(ref messageWord, parent + 12) = Vector128.LoadUnsafe(ref childWord, childOffset + 12);
-        }
-
-        Transpose4X86(ref messageWord);
-        Transpose4X86(ref Unsafe.Add(ref messageWord, 4));
-        Transpose4X86(ref Unsafe.Add(ref messageWord, 8));
-        Transpose4X86(ref Unsafe.Add(ref messageWord, 12));
-        var zero = Vector128<uint>.Zero;
-        Compress4X86(ref chainingValue, ref messageWord, in zero, in zero, flags | Parent);
-        StoreTransposed4X86(ref chainingValue, childChainingValues, parentCount);
+        Vector128x8 chainingValuesBuffer;
+        Vector128x16 messageBuffer;
+        Vector128x4 row3Buffer;
+        Vector128x8 initBuffer;
+        Unsafe.SkipInit(out chainingValuesBuffer);
+        Unsafe.SkipInit(out messageBuffer);
+        Unsafe.SkipInit(out row3Buffer);
+        Unsafe.SkipInit(out initBuffer);
+        ref var initWord = ref Unsafe.As<Vector128x8, Vector128<uint>>(ref initBuffer);
+        initWord = Vector128.Create(0x6A09E667u);
+        Unsafe.Add(ref initWord, 1) = Vector128.Create(0xBB67AE85u);
+        Unsafe.Add(ref initWord, 2) = Vector128.Create(0x3C6EF372u);
+        Unsafe.Add(ref initWord, 3) = Vector128.Create(0xA54FF53Au);
+        Unsafe.Add(ref initWord, 4) = Vector128<uint>.Zero;
+        Unsafe.Add(ref initWord, 5) = Vector128<uint>.Zero;
+        Unsafe.Add(ref initWord, 6) = Vector128.Create((uint)BlockLength);
+        Compress4ParentsX86Core(
+            ref MemoryMarshal.GetReference(childChainingValues),
+            parentCount,
+            ref MemoryMarshal.GetReference(keyWords),
+            flags,
+            ref MemoryMarshal.GetReference(output),
+            ref Unsafe.As<Vector128x8, Vector128<uint>>(ref chainingValuesBuffer),
+            ref Unsafe.As<Vector128x16, Vector128<uint>>(ref messageBuffer),
+            ref Unsafe.As<Vector128x4, Vector128<uint>>(ref row3Buffer),
+            ref initWord);
         return true;
     }
 
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void Compress4ParentsX86Core(
+        ref uint childWord,
+        int parentCount,
+        ref uint keyWord,
+        uint flags,
+        ref uint outputWord,
+        ref Vector128<uint> chainingValue,
+        ref Vector128<uint> messageWord,
+        ref Vector128<uint> row3Word,
+        ref Vector128<uint> initWord)
+    {
+        chainingValue = Vector128.Create(keyWord);
+        Unsafe.Add(ref chainingValue, 1) = Vector128.Create(Unsafe.Add(ref keyWord, 1));
+        Unsafe.Add(ref chainingValue, 2) = Vector128.Create(Unsafe.Add(ref keyWord, 2));
+        Unsafe.Add(ref chainingValue, 3) = Vector128.Create(Unsafe.Add(ref keyWord, 3));
+        Unsafe.Add(ref chainingValue, 4) = Vector128.Create(Unsafe.Add(ref keyWord, 4));
+        Unsafe.Add(ref chainingValue, 5) = Vector128.Create(Unsafe.Add(ref keyWord, 5));
+        Unsafe.Add(ref chainingValue, 6) = Vector128.Create(Unsafe.Add(ref keyWord, 6));
+        Unsafe.Add(ref chainingValue, 7) = Vector128.Create(Unsafe.Add(ref keyWord, 7));
+
+        ref var p0 = ref childWord;
+        ref var p1 = ref parentCount > 1 ? ref Unsafe.Add(ref childWord, 16) : ref childWord;
+        ref var p2 = ref parentCount > 2 ? ref Unsafe.Add(ref childWord, 32) : ref childWord;
+        ref var p3 = ref parentCount > 3 ? ref Unsafe.Add(ref childWord, 48) : ref childWord;
+
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref p0), Vector128.LoadUnsafe(ref p1),
+            Vector128.LoadUnsafe(ref p2), Vector128.LoadUnsafe(ref p3),
+            ref messageWord);
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref p0, 4), Vector128.LoadUnsafe(ref p1, 4),
+            Vector128.LoadUnsafe(ref p2, 4), Vector128.LoadUnsafe(ref p3, 4),
+            ref Unsafe.Add(ref messageWord, 4));
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref p0, 8), Vector128.LoadUnsafe(ref p1, 8),
+            Vector128.LoadUnsafe(ref p2, 8), Vector128.LoadUnsafe(ref p3, 8),
+            ref Unsafe.Add(ref messageWord, 8));
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref p0, 12), Vector128.LoadUnsafe(ref p1, 12),
+            Vector128.LoadUnsafe(ref p2, 12), Vector128.LoadUnsafe(ref p3, 12),
+            ref Unsafe.Add(ref messageWord, 12));
+
+        Compress4X86Core(ref chainingValue, ref messageWord, ref initWord, flags | Parent, ref row3Word);
+        StoreTransposed4X86(ref chainingValue, ref outputWord, parentCount);
+    }
+
     private static bool TryCompressParentsX86(
-        Span<uint> childChainingValues,
+        ReadOnlySpan<uint> childChainingValues,
         int parentCount,
         ReadOnlySpan<uint> keyWords,
-        uint flags)
+        uint flags,
+        Span<uint> output)
     {
         if (!Sse2.IsSupported || parentCount is < 1 or > 8)
         {
@@ -269,10 +580,15 @@ internal static partial class Blake3ManagedCore
         }
 
         var firstCount = Math.Min(parentCount, 4);
-        TryCompress4ParentsX86(childChainingValues, firstCount, keyWords, flags);
+        TryCompress4ParentsX86(childChainingValues, firstCount, keyWords, flags, output);
         if (parentCount > 4)
         {
-            TryCompress4ParentsX86(childChainingValues[(4 * 16)..], parentCount - 4, keyWords, flags);
+            TryCompress4ParentsX86(
+                childChainingValues[(4 * 16)..],
+                parentCount - 4,
+                keyWords,
+                flags,
+                output[(4 * 8)..]);
         }
 
         return true;
@@ -281,61 +597,107 @@ internal static partial class Blake3ManagedCore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void LoadAndTranspose4X86(
         ref uint inputWord,
-        int wordOffset,
         ref Vector128<uint> messageWord,
-        int laneStride)
+        nuint laneStride)
     {
-        for (nuint word = 0; word < 16; word += 4)
-        {
-            var inputOffset = (nuint)wordOffset + word;
-            Unsafe.Add(ref messageWord, word) = Vector128.LoadUnsafe(ref inputWord, inputOffset);
-            Unsafe.Add(ref messageWord, word + 1) = Vector128.LoadUnsafe(ref inputWord, inputOffset + (nuint)laneStride);
-            Unsafe.Add(ref messageWord, word + 2) = Vector128.LoadUnsafe(ref inputWord, inputOffset + (2u * (nuint)laneStride));
-            Unsafe.Add(ref messageWord, word + 3) = Vector128.LoadUnsafe(ref inputWord, inputOffset + (3u * (nuint)laneStride));
-            Transpose4X86(ref Unsafe.Add(ref messageWord, word));
-        }
+        ref var lane1 = ref Unsafe.Add(ref inputWord, laneStride);
+        ref var lane2 = ref Unsafe.Add(ref inputWord, 2 * laneStride);
+        ref var lane3 = ref Unsafe.Add(ref inputWord, 3 * laneStride);
+
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref inputWord), Vector128.LoadUnsafe(ref lane1),
+            Vector128.LoadUnsafe(ref lane2), Vector128.LoadUnsafe(ref lane3),
+            ref messageWord);
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref inputWord, 4), Vector128.LoadUnsafe(ref lane1, 4),
+            Vector128.LoadUnsafe(ref lane2, 4), Vector128.LoadUnsafe(ref lane3, 4),
+            ref Unsafe.Add(ref messageWord, 4));
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref inputWord, 8), Vector128.LoadUnsafe(ref lane1, 8),
+            Vector128.LoadUnsafe(ref lane2, 8), Vector128.LoadUnsafe(ref lane3, 8),
+            ref Unsafe.Add(ref messageWord, 8));
+        Transpose4StoreX86(
+            Vector128.LoadUnsafe(ref inputWord, 12), Vector128.LoadUnsafe(ref lane1, 12),
+            Vector128.LoadUnsafe(ref lane2, 12), Vector128.LoadUnsafe(ref lane3, 12),
+            ref Unsafe.Add(ref messageWord, 12));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4StoreX86(
+        Vector128<uint> row0,
+        Vector128<uint> row1,
+        Vector128<uint> row2,
+        Vector128<uint> row3,
+        ref Vector128<uint> dst)
+    {
+        var row01Low = Sse2.UnpackLow(row0, row1);
+        var row01High = Sse2.UnpackHigh(row0, row1);
+        var row23Low = Sse2.UnpackLow(row2, row3);
+        var row23High = Sse2.UnpackHigh(row2, row3);
+        dst = Sse2.UnpackLow(row01Low.AsUInt64(), row23Low.AsUInt64()).AsUInt32();
+        Unsafe.Add(ref dst, 1) = Sse2.UnpackHigh(row01Low.AsUInt64(), row23Low.AsUInt64()).AsUInt32();
+        Unsafe.Add(ref dst, 2) = Sse2.UnpackLow(row01High.AsUInt64(), row23High.AsUInt64()).AsUInt32();
+        Unsafe.Add(ref dst, 3) = Sse2.UnpackHigh(row01High.AsUInt64(), row23High.AsUInt64()).AsUInt32();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StoreTransposed4X86(
         ref Vector128<uint> chainingValue,
-        Span<uint> output,
+        ref uint outputWord,
         int count)
     {
-        ref var outputWord = ref MemoryMarshal.GetReference(output);
-        Transpose4X86(ref chainingValue);
-        Transpose4X86(ref Unsafe.Add(ref chainingValue, 4));
-        for (nuint lane = 0; lane < (nuint)count; lane++)
+        var r0 = chainingValue;
+        var r1 = Unsafe.Add(ref chainingValue, 1);
+        var r2 = Unsafe.Add(ref chainingValue, 2);
+        var r3 = Unsafe.Add(ref chainingValue, 3);
+        var r4 = Unsafe.Add(ref chainingValue, 4);
+        var r5 = Unsafe.Add(ref chainingValue, 5);
+        var r6 = Unsafe.Add(ref chainingValue, 6);
+        var r7 = Unsafe.Add(ref chainingValue, 7);
+        var r01L = Sse2.UnpackLow(r0, r1);
+        var r01H = Sse2.UnpackHigh(r0, r1);
+        var r23L = Sse2.UnpackLow(r2, r3);
+        var r23H = Sse2.UnpackHigh(r2, r3);
+        var lo0 = Sse2.UnpackLow(r01L.AsUInt64(), r23L.AsUInt64()).AsUInt32();
+        var lo1 = Sse2.UnpackHigh(r01L.AsUInt64(), r23L.AsUInt64()).AsUInt32();
+        var lo2 = Sse2.UnpackLow(r01H.AsUInt64(), r23H.AsUInt64()).AsUInt32();
+        var lo3 = Sse2.UnpackHigh(r01H.AsUInt64(), r23H.AsUInt64()).AsUInt32();
+
+        var r45L = Sse2.UnpackLow(r4, r5);
+        var r45H = Sse2.UnpackHigh(r4, r5);
+        var r67L = Sse2.UnpackLow(r6, r7);
+        var r67H = Sse2.UnpackHigh(r6, r7);
+        var hi0 = Sse2.UnpackLow(r45L.AsUInt64(), r67L.AsUInt64()).AsUInt32();
+        var hi1 = Sse2.UnpackHigh(r45L.AsUInt64(), r67L.AsUInt64()).AsUInt32();
+        var hi2 = Sse2.UnpackLow(r45H.AsUInt64(), r67H.AsUInt64()).AsUInt32();
+        var hi3 = Sse2.UnpackHigh(r45H.AsUInt64(), r67H.AsUInt64()).AsUInt32();
+
+        lo0.StoreUnsafe(ref outputWord);
+        hi0.StoreUnsafe(ref outputWord, 4);
+        if (count > 1)
         {
-            Unsafe.Add(ref chainingValue, lane).StoreUnsafe(ref outputWord, lane * 8);
-            Unsafe.Add(ref chainingValue, lane + 4).StoreUnsafe(ref outputWord, (lane * 8) + 4);
+            lo1.StoreUnsafe(ref outputWord, 8);
+            hi1.StoreUnsafe(ref outputWord, 12);
+            if (count > 2)
+            {
+                lo2.StoreUnsafe(ref outputWord, 16);
+                hi2.StoreUnsafe(ref outputWord, 20);
+                if (count > 3)
+                {
+                    lo3.StoreUnsafe(ref outputWord, 24);
+                    hi3.StoreUnsafe(ref outputWord, 28);
+                }
+            }
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Transpose4X86(ref Vector128<uint> first)
-    {
-        var row0 = first;
-        var row1 = Unsafe.Add(ref first, 1);
-        var row2 = Unsafe.Add(ref first, 2);
-        var row3 = Unsafe.Add(ref first, 3);
-        var row01Low = Sse2.UnpackLow(row0, row1);
-        var row01High = Sse2.UnpackHigh(row0, row1);
-        var row23Low = Sse2.UnpackLow(row2, row3);
-        var row23High = Sse2.UnpackHigh(row2, row3);
-        first = Sse2.UnpackLow(row01Low.AsUInt64(), row23Low.AsUInt64()).AsUInt32();
-        Unsafe.Add(ref first, 1) = Sse2.UnpackHigh(row01Low.AsUInt64(), row23Low.AsUInt64()).AsUInt32();
-        Unsafe.Add(ref first, 2) = Sse2.UnpackLow(row01High.AsUInt64(), row23High.AsUInt64()).AsUInt32();
-        Unsafe.Add(ref first, 3) = Sse2.UnpackHigh(row01High.AsUInt64(), row23High.AsUInt64()).AsUInt32();
-    }
-
-    [SkipLocalsInit]
-    private static void Compress4X86(
+    private static void Compress4X86Core(
         ref Vector128<uint> chainingValue,
         ref Vector128<uint> message,
-        in Vector128<uint> counterLow,
-        in Vector128<uint> counterHigh,
-        uint flags)
+        ref Vector128<uint> initWord,
+        uint flags,
+        ref Vector128<uint> row3)
     {
         var v0 = chainingValue;
         var v1 = Unsafe.Add(ref chainingValue, 1);
@@ -345,14 +707,21 @@ internal static partial class Blake3ManagedCore
         var v5 = Unsafe.Add(ref chainingValue, 5);
         var v6 = Unsafe.Add(ref chainingValue, 6);
         var v7 = Unsafe.Add(ref chainingValue, 7);
-        var v8 = Vector128.Create(0x6A09E667u);
-        var v9 = Vector128.Create(0xBB67AE85u);
-        var v10 = Vector128.Create(0x3C6EF372u);
-        var v11 = Vector128.Create(0xA54FF53Au);
-        var v12 = counterLow;
-        var v13 = counterHigh;
-        var v14 = Vector128.Create((uint)BlockLength);
-        var v15 = Vector128.Create(flags);
+        var v8 = initWord;
+        var v9 = Unsafe.Add(ref initWord, 1);
+        var v10 = Unsafe.Add(ref initWord, 2);
+        var v11 = Unsafe.Add(ref initWord, 3);
+
+        // Keep row 3 (v12..v15) in caller-provided memory on 16-register SSE/AVX targets so
+        // v0..v11, temporaries, and shuffle masks remain in XMM registers without spilling.
+        ref var v12 = ref row3;
+        ref var v13 = ref Unsafe.Add(ref row3, 1);
+        ref var v14 = ref Unsafe.Add(ref row3, 2);
+        ref var v15 = ref Unsafe.Add(ref row3, 3);
+        v12 = Unsafe.Add(ref initWord, 4);
+        v13 = Unsafe.Add(ref initWord, 5);
+        v14 = Unsafe.Add(ref initWord, 6);
+        v15 = Vector128.Create(flags);
 
         Mix4X86(ref v0, ref v4, ref v8, ref v12, ref message, 0, 1);
         Mix4X86(ref v1, ref v5, ref v9, ref v13, ref message, 2, 3);
@@ -437,17 +806,44 @@ internal static partial class Blake3ManagedCore
         int messageX,
         int messageY)
     {
-        a = a + b + Unsafe.Add(ref message, messageX);
-        d ^= a;
-        // Shift-based rotates avoid keeping shuffle masks live across the fully unrolled rounds,
-        // which substantially reduces register spills in the x64 JIT's four-way kernel.
-        d = Sse2.Or(Sse2.ShiftRightLogical(d, 16), Sse2.ShiftLeftLogical(d, 16));
-        c += d;
-        b = RotateRight12(b ^ c);
-        a = a + b + Unsafe.Add(ref message, messageY);
-        d ^= a;
-        d = Sse2.Or(Sse2.ShiftRightLogical(d, 8), Sse2.ShiftLeftLogical(d, 24));
-        c += d;
-        b = RotateRight7(b ^ c);
+        a += Unsafe.Add(ref message, messageX);
+        a += b;
+        var dValue = RotateRight16X86(d ^ a);
+        c += dValue;
+        b = RotateRight12X86(b ^ c);
+        a += Unsafe.Add(ref message, messageY);
+        a += b;
+        dValue = RotateRight8X86(dValue ^ a);
+        d = dValue;
+        c += dValue;
+        b = RotateRight7X86(b ^ c);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> RotateRight16X86(Vector128<uint> value) =>
+        Avx512F.VL.IsSupported
+            ? Avx512F.VL.RotateRight(value, 16)
+            : Ssse3.IsSupported
+                ? Ssse3.Shuffle(value.AsByte(), RotateRight16Mask128).AsUInt32()
+                : Sse2.ShuffleHigh(Sse2.ShuffleLow(value.AsUInt16(), 0xB1), 0xB1).AsUInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> RotateRight12X86(Vector128<uint> value) =>
+        Avx512F.VL.IsSupported
+            ? Avx512F.VL.RotateRight(value, 12)
+            : Sse2.Or(Sse2.ShiftRightLogical(value, 12), Sse2.ShiftLeftLogical(value, 20));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> RotateRight8X86(Vector128<uint> value) =>
+        Avx512F.VL.IsSupported
+            ? Avx512F.VL.RotateRight(value, 8)
+            : Ssse3.IsSupported
+                ? Ssse3.Shuffle(value.AsByte(), RotateRight8Mask128).AsUInt32()
+                : Sse2.Or(Sse2.ShiftRightLogical(value, 8), Sse2.ShiftLeftLogical(value, 24));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> RotateRight7X86(Vector128<uint> value) =>
+        Avx512F.VL.IsSupported
+            ? Avx512F.VL.RotateRight(value, 7)
+            : Sse2.Or(Sse2.ShiftRightLogical(value, 7), Sse2.ShiftLeftLogical(value, 25));
 }

@@ -72,10 +72,11 @@ internal static partial class Blake3ManagedCore
 
     [SkipLocalsInit]
     private static void CompressParentsScalar(
-        Span<uint> childChainingValues,
+        ReadOnlySpan<uint> childChainingValues,
         int parentCount,
         ReadOnlySpan<uint> keyWords,
-        uint flags)
+        uint flags,
+        Span<uint> output)
     {
         Span<uint> compressionOutput = stackalloc uint[16];
         for (var parent = 0; parent < parentCount; parent++)
@@ -87,7 +88,7 @@ internal static partial class Blake3ManagedCore
                 BlockLength,
                 flags | Parent,
                 compressionOutput);
-            compressionOutput[..8].CopyTo(childChainingValues.Slice(parent * 8, 8));
+            compressionOutput[..8].CopyTo(output.Slice(parent * 8, 8));
         }
     }
 

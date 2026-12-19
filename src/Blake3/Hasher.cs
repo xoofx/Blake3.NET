@@ -25,7 +25,7 @@ public sealed class Hasher : IDisposable
 {
     private const int ChainingValueLength = 8;
     private const int ParallelThresholdBytes = 192 * 1024;
-    private const int MinimumParallelBytesPerWorker = 32 * 1024;
+    private const int MinimumParallelBytesPerWorker = 64 * 1024;
 
     private uint[] _keyWords = Array.Empty<uint>();
     private uint[] _chunkChainingValue = Array.Empty<uint>();
@@ -74,18 +74,49 @@ public sealed class Hasher : IDisposable
     /// </summary>
     /// <param name="input">The bytes to hash.</param>
     /// <returns>The calculated 32-byte hash.</returns>
+    [SkipLocalsInit]
     public static Hash Hash(ReadOnlySpan<byte> input)
     {
+        Unsafe.SkipInit(out Hash hash);
         if (input.Length <= Blake3ManagedCore.ChunkLength)
         {
-            var hash = new Hash();
+            if (BitConverter.IsLittleEndian)
+            {
+                if (System.Runtime.Intrinsics.X86.Sse41.IsSupported)
+                {
+                    Blake3ManagedCore.HashChunk32Sse41(
+                        ref MemoryMarshal.GetReference(Blake3ManagedCore.InitializationVector),
+                        ref MemoryMarshal.GetReference(input),
+                        input.Length,
+                        0,
+                        0,
+                        Blake3ManagedCore.ChunkEnd | Blake3ManagedCore.Root,
+                        ref Unsafe.As<Hash, uint>(ref hash));
+                    return hash;
+                }
+
+                if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+                {
+                    Blake3ManagedCore.HashChunk32ScalarArm64(
+                        ref MemoryMarshal.GetReference(Blake3ManagedCore.InitializationVector),
+                        ref MemoryMarshal.GetReference(input),
+                        input.Length,
+                        0,
+                        0,
+                        Blake3ManagedCore.ChunkEnd | Blake3ManagedCore.Root,
+                        ref Unsafe.As<Hash, uint>(ref hash));
+                    return hash;
+                }
+            }
+
             Blake3ManagedCore.HashSingleChunk(input, hash.AsSpan());
-            return hash;
+        }
+        else
+        {
+            Blake3ManagedCore.HashAllAtOnce(input, hash.AsSpan());
         }
 
-        var result = new Hash();
-        Blake3ManagedCore.HashAllAtOnce(input, result.AsSpan());
-        return result;
+        return hash;
     }
 
     /// <summary>
@@ -178,9 +209,6 @@ public sealed class Hasher : IDisposable
     {
         ThrowIfDisposed();
         Span<uint> chunkChainingValue = stackalloc uint[8];
-        Span<uint> parallelChainingValues = data.Length > 4 * Blake3ManagedCore.ChunkLength
-            ? stackalloc uint[16 * 8]
-            : Span<uint>.Empty;
 
         while (!data.IsEmpty)
         {
@@ -189,42 +217,35 @@ public sealed class Hasher : IDisposable
                 CompleteChunkState(chunkChainingValue);
             }
 
-            if (ChunkStateLength == 0 &&
-                (_chunkCounter & 15) == 0 &&
-                data.Length > 16 * Blake3ManagedCore.ChunkLength &&
-                Blake3ManagedCore.TryHash16Chunks(data, KeyWords, _chunkCounter, _flags, parallelChainingValues))
+            if (ChunkStateLength == 0 && data.Length > Blake3ManagedCore.ChunkLength)
             {
-                Blake3ManagedCore.ReduceChunkChainingValues(parallelChainingValues, 16, KeyWords, _flags);
-                _chunkCounter += 16;
-                AddSubtreeChainingValue(parallelChainingValues[..8], _chunkCounter, 4);
-                ResetChunkState(_chunkCounter);
-                data = data[(16 * Blake3ManagedCore.ChunkLength)..];
-                continue;
-            }
-
-            var vectorDegree = System.Numerics.Vector<uint>.Count;
-            if (ChunkStateLength == 0 &&
-                (_chunkCounter & (ulong)(vectorDegree - 1)) == 0 &&
-                data.Length > vectorDegree * Blake3ManagedCore.ChunkLength)
-            {
-                var degree = Blake3ManagedCore.TryHashVectorChunks(
-                    data,
+                // Hash the largest aligned power-of-two subtree of complete chunks (keeping at
+                // least one byte for the final chunk state) so streaming Update uses full wide
+                // SIMD leaf and parent compression.
+                var completeChunks = (data.Length - 1) / Blake3ManagedCore.ChunkLength;
+                var largestPow2 = 1 << System.Numerics.BitOperations.Log2((uint)completeChunks);
+                var subtreeChunks = _chunkCounter == 0
+                    ? largestPow2
+                    : Math.Min(
+                        largestPow2,
+                        (int)Math.Min(
+                            1UL << 30,
+                            1UL << Math.Min(30, System.Numerics.BitOperations.TrailingZeroCount(_chunkCounter))));
+                var subtreeBytes = subtreeChunks * Blake3ManagedCore.ChunkLength;
+                Blake3ManagedCore.CompressSubtreeToChainingValue(
+                    data[..subtreeBytes],
                     KeyWords,
                     _chunkCounter,
                     _flags,
-                    parallelChainingValues);
-                if (degree > 0)
-                {
-                    Blake3ManagedCore.ReduceChunkChainingValues(parallelChainingValues, degree, KeyWords, _flags);
-                    _chunkCounter += (ulong)degree;
-                    AddSubtreeChainingValue(
-                        parallelChainingValues[..8],
-                        _chunkCounter,
-                        System.Numerics.BitOperations.Log2((uint)degree));
-                    ResetChunkState(_chunkCounter);
-                    data = data[(degree * Blake3ManagedCore.ChunkLength)..];
-                    continue;
-                }
+                    chunkChainingValue);
+                _chunkCounter += (ulong)subtreeChunks;
+                AddSubtreeChainingValue(
+                    chunkChainingValue,
+                    _chunkCounter,
+                    System.Numerics.BitOperations.Log2((uint)subtreeChunks));
+                ResetChunkState(_chunkCounter);
+                data = data[subtreeBytes..];
+                continue;
             }
 
             var take = Math.Min(Blake3ManagedCore.ChunkLength - ChunkStateLength, data.Length);
@@ -286,9 +307,10 @@ public sealed class Hasher : IDisposable
             return;
         }
 
-        var parallelGroupCount = (completeChunkCount - alignmentChunks) / chunkDegree;
-        var parallelByteLength = parallelGroupCount * chunkDegree * Blake3ManagedCore.ChunkLength;
-        if (parallelGroupCount < 2 || parallelByteLength < ParallelThresholdBytes)
+        var minTaskChunks = Math.Min(chunkDegree, 4);
+        var parallelChunkCount = ((completeChunkCount - alignmentChunks) / minTaskChunks) * minTaskChunks;
+        var parallelByteLength = parallelChunkCount * Blake3ManagedCore.ChunkLength;
+        if (parallelChunkCount < 2 * chunkDegree || parallelByteLength < ParallelThresholdBytes)
         {
             Update(data);
             return;
@@ -301,28 +323,67 @@ public sealed class Hasher : IDisposable
             data = data[alignmentByteLength..];
         }
 
-        var subtreeChainingValues = GC.AllocateUninitializedArray<uint>(parallelGroupCount * 8);
+        // Partition the aligned range into power-of-two subtrees (32 KiB for <2 MiB, 64 KiB for
+        // 2-16 MiB, 128 KiB above) so workers run wide SIMD parent compression while dynamic
+        // claiming avoids stragglers on heterogeneous cores.
+        var maxSubtreeChunks = parallelChunkCount >= 16384 ? 128
+            : parallelChunkCount >= 2048 ? 64
+            : 32;
+        if (maxSubtreeChunks < chunkDegree)
+        {
+            maxSubtreeChunks = chunkDegree;
+        }
+
+        var maxTasks = (parallelChunkCount / maxSubtreeChunks) + 64;
+        var taskDescriptors = ArrayPool<ulong>.Shared.Rent(maxTasks);
+        var taskCount = 0;
+        var remainingChunks = parallelChunkCount;
+        var posChunks = _chunkCounter;
+        var byteOffset = 0;
+        while (remainingChunks >= minTaskChunks)
+        {
+            var maxAligned = posChunks == 0
+                ? maxSubtreeChunks
+                : (int)Math.Min(
+                    (ulong)maxSubtreeChunks,
+                    1UL << Math.Min(30, System.Numerics.BitOperations.TrailingZeroCount(posChunks)));
+            var largestPow2 = 1 << System.Numerics.BitOperations.Log2((uint)remainingChunks);
+            var taskChunks = Math.Min(maxAligned, largestPow2);
+            taskDescriptors[taskCount++] = ((ulong)(uint)byteOffset << 32) | (uint)taskChunks;
+            byteOffset += taskChunks * Blake3ManagedCore.ChunkLength;
+            posChunks += (ulong)taskChunks;
+            remainingChunks -= taskChunks;
+        }
+
+        // Pad each worker's output slot to 128 bytes (32 uints) to avoid false sharing on both
+        // 64-byte x64 cache lines and 128-byte Arm64 cache lines.
+        const int OutputSlotStride = 32;
+        var subtreeChainingValues = ArrayPool<uint>.Shared.Rent(taskCount * OutputSlotStride);
         try
         {
-            HashChunkGroupsInParallel(
+            HashSubtreesInParallel(
                 data[..parallelByteLength],
-                chunkDegree,
-                parallelGroupCount,
-                subtreeChainingValues);
+                taskDescriptors,
+                taskCount,
+                subtreeChainingValues,
+                OutputSlotStride);
 
-            var subtreeLevel = System.Numerics.BitOperations.Log2((uint)chunkDegree);
-            for (var group = 0; group < parallelGroupCount; group++)
+            for (var task = 0; task < taskCount; task++)
             {
-                _chunkCounter += (ulong)chunkDegree;
+                var taskChunks = (int)(uint)taskDescriptors[task];
+                _chunkCounter += (ulong)taskChunks;
                 AddSubtreeChainingValue(
-                    subtreeChainingValues.AsSpan(group * 8, 8),
+                    subtreeChainingValues.AsSpan(task * OutputSlotStride, ChainingValueLength),
                     _chunkCounter,
-                    subtreeLevel);
+                    System.Numerics.BitOperations.Log2((uint)taskChunks));
             }
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(subtreeChainingValues.AsSpan()));
+            CryptographicOperations.ZeroMemory(
+                MemoryMarshal.AsBytes(subtreeChainingValues.AsSpan(0, taskCount * OutputSlotStride)));
+            ArrayPool<uint>.Shared.Return(subtreeChainingValues);
+            ArrayPool<ulong>.Shared.Return(taskDescriptors);
         }
 
         ResetChunkState(_chunkCounter);
@@ -476,12 +537,11 @@ public sealed class Hasher : IDisposable
     {
         for (var chunk = 0; chunk < chunkCount; chunk++)
         {
-            Blake3ManagedCore.HashChunkGroup(
+            Blake3ManagedCore.HashChunkChainingValue(
                 data.Slice(chunk * Blake3ManagedCore.ChunkLength, Blake3ManagedCore.ChunkLength),
                 KeyWords,
                 _chunkCounter,
                 _flags,
-                1,
                 chainingValue);
             _chunkCounter++;
             AddChunkChainingValue(chainingValue, _chunkCounter);
@@ -490,42 +550,49 @@ public sealed class Hasher : IDisposable
         ResetChunkState(_chunkCounter);
     }
 
-    private unsafe void HashChunkGroupsInParallel(
+    private unsafe void HashSubtreesInParallel(
         ReadOnlySpan<byte> data,
-        int chunkDegree,
-        int groupCount,
-        uint[] subtreeChainingValues)
+        ulong[] taskDescriptors,
+        int taskCount,
+        uint[] subtreeChainingValues,
+        int outputSlotStride)
     {
-        var groupByteLength = chunkDegree * Blake3ManagedCore.ChunkLength;
         var workerCount = Math.Min(
-            groupCount,
+            taskCount,
             Math.Min(
                 Environment.ProcessorCount,
                 Math.Max(1, data.Length / MinimumParallelBytesPerWorker)));
         var startingChunkCounter = _chunkCounter;
         var keyWords = _keyWords;
         var flags = _flags;
+        var nextTask = -1;
         var options = new ParallelOptions { MaxDegreeOfParallelism = workerCount };
 
         fixed (byte* inputPointer = data)
         {
             var inputAddress = (nint)inputPointer;
-            Parallel.For(0, workerCount, options, worker =>
+            Parallel.For(0, workerCount, options, _ =>
             {
-                var firstGroup = (int)((long)worker * groupCount / workerCount);
-                var endGroup = (int)((long)(worker + 1) * groupCount / workerCount);
-                for (var group = firstGroup; group < endGroup; group++)
+                var keySpan = keyWords.AsSpan(0, ChainingValueLength);
+                while (true)
                 {
-                    var groupInput = new ReadOnlySpan<byte>(
-                        (void*)(inputAddress + (group * groupByteLength)),
-                        groupByteLength);
-                    Blake3ManagedCore.HashChunkGroup(
-                        groupInput,
-                        keyWords.AsSpan(0, ChainingValueLength),
-                        startingChunkCounter + ((ulong)group * (ulong)chunkDegree),
+                    var task = System.Threading.Interlocked.Increment(ref nextTask);
+                    if (task >= taskCount)
+                    {
+                        break;
+                    }
+
+                    var descriptor = taskDescriptors[task];
+                    var offset = (int)(descriptor >> 32);
+                    var taskChunks = (int)(uint)descriptor;
+                    var taskByteLength = taskChunks * Blake3ManagedCore.ChunkLength;
+                    var taskInput = new ReadOnlySpan<byte>((void*)(inputAddress + offset), taskByteLength);
+                    Blake3ManagedCore.CompressSubtreeToChainingValue(
+                        taskInput,
+                        keySpan,
+                        startingChunkCounter + (ulong)(offset / Blake3ManagedCore.ChunkLength),
                         flags,
-                        chunkDegree,
-                        subtreeChainingValues.AsSpan(group * 8, 8));
+                        subtreeChainingValues.AsSpan(task * outputSlotStride, ChainingValueLength));
                 }
             });
         }

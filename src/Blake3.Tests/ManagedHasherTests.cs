@@ -108,6 +108,33 @@ public class ManagedHasherTests
         AssertManagedHashEqualsNative(ManagedHasher.Hash(input), Hasher.Hash(input));
     }
 
+    [Test]
+    public void OneShotAndStreamingEveryChunkCountUpTo32MatchesNative()
+    {
+        int[] offsets = [0, 1, 63, 64, 513];
+        for (var chunks = 1; chunks <= 32; chunks++)
+        {
+            foreach (var offset in offsets)
+            {
+                var length = (chunks * 1024) + offset;
+                var input = CreateVectorInput(length);
+                var expected = Hasher.Hash(input);
+
+                AssertManagedHashEqualsNative(
+                    ManagedHasher.Hash(input),
+                    expected,
+                    $"One-shot length={length}");
+
+                using var streaming = ManagedHasher.New();
+                streaming.Update(input);
+                AssertManagedHashEqualsNative(
+                    streaming.Finalize(),
+                    expected,
+                    $"Streaming length={length}");
+            }
+        }
+    }
+
     [TestCase(32767)]
     [TestCase(32768)]
     [TestCase(32769)]
@@ -280,6 +307,7 @@ public class ManagedHasherTests
     [TestCase(1000000)]
     [TestCase(1048576)]
     [TestCase(1048577)]
+    [TestCase(2500123)]
     public void ParallelUpdateMatchesOrderedUpdateAtLargeBoundaries(int length)
     {
         var input = CreateVectorInput(length);

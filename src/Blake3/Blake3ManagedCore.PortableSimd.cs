@@ -13,17 +13,33 @@ namespace Blake3;
 
 internal static partial class Blake3ManagedCore
 {
-    private static readonly Vector128<byte> RotateRight8Mask128 =
-        Vector128.Create((byte)1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
+    private static Vector128<byte> RotateRight8Mask128
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create((byte)1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
+    }
 
-    private static readonly Vector128<byte> RotateRight16Mask128 =
-        Vector128.Create((byte)2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    private static Vector128<byte> RotateRight16Mask128
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector128.Create((byte)2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    }
 
-    private static readonly Vector256<byte> RotateRight8Mask256 =
-        Vector256.Create(RotateRight8Mask128, RotateRight8Mask128);
+    private static Vector256<byte> RotateRight8Mask256
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector256.Create(
+            (byte)1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12,
+            1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
+    }
 
-    private static readonly Vector256<byte> RotateRight16Mask256 =
-        Vector256.Create(RotateRight16Mask128, RotateRight16Mask128);
+    private static Vector256<byte> RotateRight16Mask256
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Vector256.Create(
+            (byte)2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+            2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    }
 
     [SkipLocalsInit]
     private static void CompressVector128(
@@ -82,11 +98,13 @@ internal static partial class Blake3ManagedCore
         Vector128<uint> messageX,
         Vector128<uint> messageY)
     {
-        row0 = row0 + row1 + messageX;
+        row0 += messageX;
+        row0 += row1;
         row3 = RotateRight16(row3 ^ row0);
         row2 += row3;
         row1 = RotateRight12(row1 ^ row2);
-        row0 = row0 + row1 + messageY;
+        row0 += messageY;
+        row0 += row1;
         row3 = RotateRight8(row3 ^ row0);
         row2 += row3;
         row1 = RotateRight7(row1 ^ row2);
@@ -297,10 +315,11 @@ internal static partial class Blake3ManagedCore
 
     [SkipLocalsInit]
     private static void CompressParentsVector(
-        Span<uint> childChainingValues,
+        ReadOnlySpan<uint> childChainingValues,
         int parentCount,
         ReadOnlySpan<uint> keyWords,
-        uint flags)
+        uint flags,
+        Span<uint> output)
     {
         var degree = Vector<uint>.Count;
         Span<Vector<uint>> chainingValues = stackalloc Vector<uint>[8];
@@ -335,7 +354,7 @@ internal static partial class Blake3ManagedCore
         {
             for (var word = 0; word < 8; word++)
             {
-                childChainingValues[(lane * 8) + word] = transposedOutput[(word * degree) + lane];
+                output[(lane * 8) + word] = transposedOutput[(word * degree) + lane];
             }
         }
     }
@@ -349,11 +368,13 @@ internal static partial class Blake3ManagedCore
         Vector<uint> messageX,
         Vector<uint> messageY)
     {
-        a = a + b + messageX;
+        a += messageX;
+        a += b;
         d = RotateRight16(d ^ a);
         c += d;
         b = RotateRight12(b ^ c);
-        a = a + b + messageY;
+        a += messageY;
+        a += b;
         d = RotateRight8(d ^ a);
         c += d;
         b = RotateRight7(b ^ c);
