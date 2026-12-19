@@ -110,23 +110,22 @@ The `Blake3.Native` package is supported on the following platforms:
 - `osx-x64`, `osx-arm64`
 
 The `Blake3` package has no native runtime dependency and can run on any platform supported by
-.NET 10. Hardware intrinsics are selected at runtime, with a scalar fallback when SIMD is unavailable.
+.NET 8+. Hardware intrinsics are selected at runtime, with a scalar fallback when SIMD is unavailable.
 
 ## Benchmarks
 
-Starting with version 3.0, the `Blake3` package delivers near-native BLAKE3 performance without
-shipping or loading a native library. Benchmarks on an AMD Ryzen 9 9950X (x64) and an Apple M4 Pro
-(ARM64) show that:
+Starting with version 3.0, the `Blake3` package matches or exceeds the native Rust BLAKE3
+implementation without shipping or loading a native library. Benchmarks on .NET 11 using an AMD
+Ryzen 9 9950X (x64, AVX-512) and an Apple M4 Pro (ARM64, NEON) show that:
 
-- Serial `Blake3` performance ranges from about **11% faster to 22% slower** than the
-  SIMD-optimized native Rust implementation across inputs from 4 bytes to 10 MB.
-- On ARM64 it is **5% faster** at 4 bytes and about **13% to 20% slower** from 1 KB to 10 MB; on
-  x64 it is **11% faster** at 100 bytes and about **12% to 22% slower** from 1 KB to 10 MB.
-- At 64 KiB on x64, serial `Blake3` is about **2.4x faster** than the external `Blake3.Managed`
-  package, **3.9x faster** than SHA256, and **9.9x faster** than Blake2Fast in these runs.
-- `Hasher.UpdateWithJoin` substantially improves throughput for multi-megabyte inputs. At 10 MB on
-  x64 it is about **4.4x faster** than serial `Blake3`; the exact parallel crossover depends on the
-  CPU, available cores, runtime, and input shape.
+- On x64 (AVX-512), serial `Blake3` **matches or beats `Blake3.Native`** from 4 bytes through 1 MB
+  (**1.00× to 1.34× faster**, ~13.0–13.5 GB/s on 64 KiB–1 MB) and is within **0.9%** at 10 MB.
+- On ARM64 (NEON), serial `Blake3` **beats `Blake3.Native` at every measured size** from 4 bytes
+  through 10 MB (**1.03× to 1.23× faster** on 4 B–10 KB and **1.46× to 1.51× faster** on
+  64 KiB–10 MB, ~3.96 GB/s).
+- `Hasher.UpdateWithJoin` scales strongly across cores: at 10 MB it reaches **~122 GB/s** on x64
+  (**9.6× faster** than serial `Blake3` and **2.14× faster** than native parallel) and **~30.9 GB/s**
+  on ARM64 (**7.8× faster** than serial `Blake3` and **1.84× faster** than native parallel).
 - The serial `Blake3` and `Blake3.Native` paths perform these benchmarks without managed allocations.
 
 See the [full benchmark methodology and results](doc/benchmarks.md) for the x64 and ARM64
@@ -134,7 +133,7 @@ environments, comparisons with other hash implementations, and explicit parallel
 
 ## How to Build?
 
-You need to install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or latest Visual Studio 2026. Then from the root folder:
+You need to install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) or latest Visual Studio 2026. Then from the root folder:
 
 ```console
 $ dotnet build src -c Release
