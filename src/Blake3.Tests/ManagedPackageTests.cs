@@ -60,6 +60,26 @@ public class ManagedPackageTests
         Assert.That(typeof(ManagedHash).Assembly, Is.SameAs(typeof(ManagedHasher).Assembly));
     }
 
+    [Test]
+    public void AssembliesAreMarkedTrimAndAotCompatible()
+    {
+        AssertAssemblyMetadata(typeof(ManagedHasher).Assembly, "IsTrimmable", "True");
+        AssertAssemblyMetadata(typeof(ManagedHasher).Assembly, "IsAotCompatible", "True");
+        AssertAssemblyMetadata(typeof(Hasher).Assembly, "IsTrimmable", "True");
+        AssertAssemblyMetadata(typeof(Hasher).Assembly, "IsAotCompatible", "True");
+    }
+
+    private static void AssertAssemblyMetadata(Assembly assembly, string key, string expectedValue)
+    {
+        var values = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Where(attribute => string.Equals(attribute.Key, key, StringComparison.Ordinal))
+            .Select(attribute => attribute.Value)
+            .ToArray();
+
+        Assert.That(values, Is.EqualTo(new[] { expectedValue }),
+            $"Expected assembly '{assembly.GetName().Name}' to declare AssemblyMetadata(\"{key}\", \"{expectedValue}\") once.");
+    }
+
     private static string[] GetPublicMethodSignatures(Type type)
     {
         return type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly)
