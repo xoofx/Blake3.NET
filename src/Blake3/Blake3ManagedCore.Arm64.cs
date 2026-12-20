@@ -146,19 +146,58 @@ internal static partial class Blake3ManagedCore
         }
     }
 
+    // Interleave the four independent mixes in a column or diagonal step so the
+    // processor can issue work from other lanes while a dependent operation completes.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void MixScalarArm64(ref uint a, ref uint b, ref uint c, ref uint d, ref uint message, int ix, int iy)
+    private static void MixFourScalarArm64(
+        ref uint a0, ref uint a1, ref uint a2, ref uint a3,
+        ref uint b0, ref uint b1, ref uint b2, ref uint b3,
+        ref uint c0, ref uint c1, ref uint c2, ref uint c3,
+        ref uint d0, ref uint d1, ref uint d2, ref uint d3,
+        ref uint message,
+        int x0, int y0, int x1, int y1, int x2, int y2, int x3, int y3)
     {
-        a += Unsafe.Add(ref message, ix);
-        a += b;
-        d = BitOperations.RotateRight(d ^ a, 16);
-        c += d;
-        b = BitOperations.RotateRight(b ^ c, 12);
-        a += Unsafe.Add(ref message, iy);
-        a += b;
-        d = BitOperations.RotateRight(d ^ a, 8);
-        c += d;
-        b = BitOperations.RotateRight(b ^ c, 7);
+        a0 += Unsafe.Add(ref message, x0);
+        a1 += Unsafe.Add(ref message, x1);
+        a2 += Unsafe.Add(ref message, x2);
+        a3 += Unsafe.Add(ref message, x3);
+        a0 += b0;
+        a1 += b1;
+        a2 += b2;
+        a3 += b3;
+        d0 = BitOperations.RotateRight(d0 ^ a0, 16);
+        d1 = BitOperations.RotateRight(d1 ^ a1, 16);
+        d2 = BitOperations.RotateRight(d2 ^ a2, 16);
+        d3 = BitOperations.RotateRight(d3 ^ a3, 16);
+        c0 += d0;
+        c1 += d1;
+        c2 += d2;
+        c3 += d3;
+        b0 = BitOperations.RotateRight(b0 ^ c0, 12);
+        b1 = BitOperations.RotateRight(b1 ^ c1, 12);
+        b2 = BitOperations.RotateRight(b2 ^ c2, 12);
+        b3 = BitOperations.RotateRight(b3 ^ c3, 12);
+
+        a0 += Unsafe.Add(ref message, y0);
+        a1 += Unsafe.Add(ref message, y1);
+        a2 += Unsafe.Add(ref message, y2);
+        a3 += Unsafe.Add(ref message, y3);
+        a0 += b0;
+        a1 += b1;
+        a2 += b2;
+        a3 += b3;
+        d0 = BitOperations.RotateRight(d0 ^ a0, 8);
+        d1 = BitOperations.RotateRight(d1 ^ a1, 8);
+        d2 = BitOperations.RotateRight(d2 ^ a2, 8);
+        d3 = BitOperations.RotateRight(d3 ^ a3, 8);
+        c0 += d0;
+        c1 += d1;
+        c2 += d2;
+        c3 += d3;
+        b0 = BitOperations.RotateRight(b0 ^ c0, 7);
+        b1 = BitOperations.RotateRight(b1 ^ c1, 7);
+        b2 = BitOperations.RotateRight(b2 ^ c2, 7);
+        b3 = BitOperations.RotateRight(b3 ^ c3, 7);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -182,74 +221,74 @@ internal static partial class Blake3ManagedCore
         v15 = flags;
 
         // Round 0
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 0, 1);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 2, 3);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 4, 5);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 6, 7);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 8, 9);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 10, 11);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 12, 13);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 14, 15);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 0, 1, 2, 3, 4, 5, 6, 7);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 8, 9, 10, 11, 12, 13, 14, 15);
 
         // Round 1
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 2, 6);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 3, 10);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 7, 0);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 4, 13);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 1, 11);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 12, 5);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 9, 14);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 15, 8);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 2, 6, 3, 10, 7, 0, 4, 13);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 1, 11, 12, 5, 9, 14, 15, 8);
 
         // Round 2
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 3, 4);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 10, 12);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 13, 2);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 7, 14);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 6, 5);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 9, 0);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 11, 15);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 8, 1);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 3, 4, 10, 12, 13, 2, 7, 14);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 6, 5, 9, 0, 11, 15, 8, 1);
 
         // Round 3
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 10, 7);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 12, 9);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 14, 3);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 13, 15);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 4, 0);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 11, 2);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 5, 8);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 1, 6);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 10, 7, 12, 9, 14, 3, 13, 15);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 4, 0, 11, 2, 5, 8, 1, 6);
 
         // Round 4
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 12, 13);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 9, 11);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 15, 10);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 14, 8);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 7, 2);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 5, 3);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 0, 1);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 6, 4);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 12, 13, 9, 11, 15, 10, 14, 8);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 7, 2, 5, 3, 0, 1, 6, 4);
 
         // Round 5
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 9, 14);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 11, 5);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 8, 12);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 15, 1);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 13, 3);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 0, 10);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 2, 6);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 4, 7);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 9, 14, 11, 5, 8, 12, 15, 1);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 13, 3, 0, 10, 2, 6, 4, 7);
 
         // Round 6
-        MixScalarArm64(ref v0, ref v4, ref v8, ref v12, ref message, 11, 15);
-        MixScalarArm64(ref v1, ref v5, ref v9, ref v13, ref message, 5, 0);
-        MixScalarArm64(ref v2, ref v6, ref v10, ref v14, ref message, 1, 9);
-        MixScalarArm64(ref v3, ref v7, ref v11, ref v15, ref message, 8, 6);
-        MixScalarArm64(ref v0, ref v5, ref v10, ref v15, ref message, 14, 10);
-        MixScalarArm64(ref v1, ref v6, ref v11, ref v12, ref message, 2, 12);
-        MixScalarArm64(ref v2, ref v7, ref v8, ref v13, ref message, 3, 4);
-        MixScalarArm64(ref v3, ref v4, ref v9, ref v14, ref message, 7, 13);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v4, ref v5, ref v6, ref v7,
+            ref v8, ref v9, ref v10, ref v11, ref v12, ref v13, ref v14, ref v15,
+            ref message, 11, 15, 5, 0, 1, 9, 8, 6);
+        MixFourScalarArm64(
+            ref v0, ref v1, ref v2, ref v3, ref v5, ref v6, ref v7, ref v4,
+            ref v10, ref v11, ref v8, ref v9, ref v15, ref v12, ref v13, ref v14,
+            ref message, 14, 10, 2, 12, 3, 4, 7, 13);
     }
 
     private static ReadOnlySpan<byte> RotateRight8MaskArm64Bytes =>
