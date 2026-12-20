@@ -5,7 +5,7 @@
 These benchmarks use [BenchmarkDotNet](https://github.com/dotnet/BenchmarkDotNet/) with fixed,
 randomly generated input data. They cover four focused comparisons:
 
-- Incremental hashing with `SmallUpdateBenchmarks` compares managed and native hashers over
+- Incremental hashing with `SmallUpdateBenchmarks` compares keyed and unkeyed managed and native hashers over
   64, 256 and 1024 bytes. Each 16-byte group is written in five calls (1, 1, 2, 4 and 8 bytes).
   Each operation includes creating, finalizing and disposing one hasher.
   `SmallUpdateLifecycleBenchmarks` measures the same lifecycle with one managed update
