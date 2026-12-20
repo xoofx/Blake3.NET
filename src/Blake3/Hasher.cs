@@ -27,9 +27,10 @@ public sealed class Hasher : IDisposable
     private const int ParallelThresholdBytes = 192 * 1024;
     private const int MinimumParallelBytesPerWorker = 64 * 1024;
 
-    private uint[] _keyWords = Array.Empty<uint>();
-    private uint[] _chunkChainingValue = Array.Empty<uint>();
-    private byte[] _block = Array.Empty<byte>();
+    // The key and current chaining value occupy eight words each, followed by the block.
+    private const int BlockOffset = 2 * ChainingValueLength;
+    private const int BlockWords = Blake3ManagedCore.BlockLength / sizeof(uint);
+    private uint[] _state = ArrayPool<uint>.Shared.Rent(BlockOffset + BlockWords);
     private uint[] _chainingValueStack = Array.Empty<uint>();
     private readonly uint _flags;
 
@@ -45,26 +46,15 @@ public sealed class Hasher : IDisposable
     [Obsolete("Use New() to create a new instance of Hasher", true)]
     public Hasher()
     {
-        RentBuffers();
-        KeyWords.Clear();
-        ChunkChainingValue.Clear();
-        Block.Clear();
+        _state.AsSpan().Clear();
     }
 
     private Hasher(ReadOnlySpan<uint> keyWords, uint flags)
     {
-        RentBuffers();
         keyWords.CopyTo(KeyWords);
         keyWords.CopyTo(ChunkChainingValue);
         Block.Clear();
         _flags = flags;
-    }
-
-    private void RentBuffers()
-    {
-        _keyWords = ArrayPool<uint>.Shared.Rent(ChainingValueLength);
-        _chunkChainingValue = ArrayPool<uint>.Shared.Rent(ChainingValueLength);
-        _block = ArrayPool<byte>.Shared.Rent(Blake3ManagedCore.BlockLength);
     }
 
     /// <summary>
@@ -489,21 +479,15 @@ public sealed class Hasher : IDisposable
             return;
         }
 
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_keyWords.AsSpan()));
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chunkChainingValue.AsSpan()));
-        CryptographicOperations.ZeroMemory(_block);
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_state.AsSpan()));
+        ArrayPool<uint>.Shared.Return(_state);
+        _state = Array.Empty<uint>();
         if (_chainingValueStack.Length != 0)
         {
             CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chainingValueStack.AsSpan()));
             ArrayPool<uint>.Shared.Return(_chainingValueStack);
             _chainingValueStack = Array.Empty<uint>();
         }
-        ArrayPool<uint>.Shared.Return(_keyWords);
-        ArrayPool<uint>.Shared.Return(_chunkChainingValue);
-        ArrayPool<byte>.Shared.Return(_block);
-        _keyWords = Array.Empty<uint>();
-        _chunkChainingValue = Array.Empty<uint>();
-        _block = Array.Empty<byte>();
         _chunkCounter = 0;
         _blockLength = 0;
         _blocksCompressed = 0;
@@ -511,11 +495,11 @@ public sealed class Hasher : IDisposable
         _disposed = true;
     }
 
-    private Span<uint> KeyWords => _keyWords.AsSpan(0, ChainingValueLength);
+    private Span<uint> KeyWords => _state.AsSpan(0, ChainingValueLength);
 
-    private Span<uint> ChunkChainingValue => _chunkChainingValue.AsSpan(0, ChainingValueLength);
+    private Span<uint> ChunkChainingValue => _state.AsSpan(ChainingValueLength, ChainingValueLength);
 
-    private Span<byte> Block => _block.AsSpan(0, Blake3ManagedCore.BlockLength);
+    private Span<byte> Block => MemoryMarshal.AsBytes(_state.AsSpan(BlockOffset, BlockWords));
 
     private Span<uint> ChainingValueStack =>
         _chainingValueStack.AsSpan(0, Blake3ManagedCore.MaximumDepth * ChainingValueLength);
@@ -579,7 +563,7 @@ public sealed class Hasher : IDisposable
                 Environment.ProcessorCount,
                 Math.Max(1, data.Length / MinimumParallelBytesPerWorker)));
         var startingChunkCounter = _chunkCounter;
-        var keyWords = _keyWords;
+        var state = _state;
         var flags = _flags;
         var nextTask = -1;
         var options = new ParallelOptions { MaxDegreeOfParallelism = workerCount };
@@ -589,7 +573,7 @@ public sealed class Hasher : IDisposable
             var inputAddress = (nint)inputPointer;
             Parallel.For(0, workerCount, options, _ =>
             {
-                var keySpan = keyWords.AsSpan(0, ChainingValueLength);
+                var keySpan = state.AsSpan(0, ChainingValueLength);
                 while (true)
                 {
                     var task = System.Threading.Interlocked.Increment(ref nextTask);
