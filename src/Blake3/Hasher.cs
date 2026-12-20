@@ -49,7 +49,6 @@ public sealed class Hasher : IDisposable
         KeyWords.Clear();
         ChunkChainingValue.Clear();
         Block.Clear();
-        ChainingValueStack.Clear();
     }
 
     private Hasher(ReadOnlySpan<uint> keyWords, uint flags)
@@ -66,7 +65,6 @@ public sealed class Hasher : IDisposable
         _keyWords = ArrayPool<uint>.Shared.Rent(ChainingValueLength);
         _chunkChainingValue = ArrayPool<uint>.Shared.Rent(ChainingValueLength);
         _block = ArrayPool<byte>.Shared.Rent(Blake3ManagedCore.BlockLength);
-        _chainingValueStack = ArrayPool<uint>.Shared.Rent(Blake3ManagedCore.MaximumDepth * ChainingValueLength);
     }
 
     /// <summary>
@@ -193,7 +191,7 @@ public sealed class Hasher : IDisposable
         ThrowIfDisposed();
         KeyWords.CopyTo(ChunkChainingValue);
         CryptographicOperations.ZeroMemory(Block);
-        ChainingValueStack.Clear();
+        _chainingValueStack.AsSpan().Clear();
         _chunkCounter = 0;
         _blockLength = 0;
         _blocksCompressed = 0;
@@ -494,15 +492,18 @@ public sealed class Hasher : IDisposable
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_keyWords.AsSpan()));
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chunkChainingValue.AsSpan()));
         CryptographicOperations.ZeroMemory(_block);
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chainingValueStack.AsSpan()));
+        if (_chainingValueStack.Length != 0)
+        {
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chainingValueStack.AsSpan()));
+            ArrayPool<uint>.Shared.Return(_chainingValueStack);
+            _chainingValueStack = Array.Empty<uint>();
+        }
         ArrayPool<uint>.Shared.Return(_keyWords);
         ArrayPool<uint>.Shared.Return(_chunkChainingValue);
         ArrayPool<byte>.Shared.Return(_block);
-        ArrayPool<uint>.Shared.Return(_chainingValueStack);
         _keyWords = Array.Empty<uint>();
         _chunkChainingValue = Array.Empty<uint>();
         _block = Array.Empty<byte>();
-        _chainingValueStack = Array.Empty<uint>();
         _chunkCounter = 0;
         _blockLength = 0;
         _blocksCompressed = 0;
@@ -701,8 +702,7 @@ public sealed class Hasher : IDisposable
             totalChunks >>= 1;
         }
 
-        newChainingValue.CopyTo(ChainingValueStack.Slice(_stackLength * ChainingValueLength, ChainingValueLength));
-        _stackLength++;
+        PushChainingValue(newChainingValue);
     }
 
     private void AddSubtreeChainingValue(ReadOnlySpan<uint> subtreeChainingValue, ulong totalChunks, int level)
@@ -729,7 +729,18 @@ public sealed class Hasher : IDisposable
             totalChunks >>= 1;
         }
 
-        newChainingValue.CopyTo(ChainingValueStack.Slice(_stackLength * ChainingValueLength, ChainingValueLength));
+        PushChainingValue(newChainingValue);
+    }
+
+    private void PushChainingValue(ReadOnlySpan<uint> value)
+    {
+        // The final chunk stays in the chunk state, so single-chunk inputs never need a stack.
+        if (_chainingValueStack.Length == 0)
+        {
+            _chainingValueStack = ArrayPool<uint>.Shared.Rent(Blake3ManagedCore.MaximumDepth * ChainingValueLength);
+        }
+
+        value.CopyTo(ChainingValueStack.Slice(_stackLength * ChainingValueLength, ChainingValueLength));
         _stackLength++;
     }
 

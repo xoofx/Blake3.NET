@@ -58,6 +58,21 @@ public class ManagedHasherTests
     }
 
     [Test]
+    public void ResetAcrossFirstChunkBoundaryMatchesNative()
+    {
+        var input = CreateVectorInput(4097);
+        using var managed = ManagedHasher.NewKeyed(VectorKey);
+        foreach (var length in new[] { 0, 1024, 1025, 64, 4097, 1024 })
+        {
+            managed.Reset();
+            using var native = Hasher.NewKeyed(VectorKey);
+            native.Update(input.AsSpan(0, length));
+            managed.Update(input.AsSpan(0, length));
+            AssertManagedHashEqualsNative(managed.Finalize(), native.Finalize(), $"Length {length}");
+        }
+    }
+
+    [Test]
     public void OfficialEmptyInputVectorMatches()
     {
         const string expected =
