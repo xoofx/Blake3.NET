@@ -274,6 +274,29 @@ public class ManagedHasherTests
         });
     }
 
+    [TestCase(0)]
+    [TestCase(64)]
+    [TestCase(1024)]
+    [TestCase(1025)]
+    [TestCase(4097)]
+    public void DefaultDigestMatchesNativeInUnalignedSlice(int length)
+    {
+        var input = CreateVectorInput(length);
+        using var native = Hasher.NewKeyed(VectorKey);
+        using var managed = ManagedHasher.NewKeyed(VectorKey);
+        native.Update(input);
+        managed.Update(input);
+
+        foreach (var offset in new[] { 0UL, 1UL, 63UL })
+        {
+            var expected = CreateVectorInput(Hash.Size + 2);
+            var actual = expected.ToArray();
+            native.Finalize(offset, expected.AsSpan(1, Hash.Size));
+            managed.Finalize(offset, actual.AsSpan(1, Hash.Size));
+            Assert.That(actual, Is.EqualTo(expected), $"offset={offset}");
+        }
+    }
+
     [Test]
     public void XofSeekResetJoinAndGenericUpdatesMatchNative()
     {

@@ -453,6 +453,13 @@ public sealed class Hasher : IDisposable
             outputFlags = _flags | Blake3ManagedCore.Parent;
         }
 
+        // The default digest needs only the first eight words of the root output.
+        if (BitConverter.IsLittleEndian && offset == 0 && hash.Length == Blake3.Hash.Size)
+        {
+            Blake3ManagedCore.Compress(outputChainingValue, outputBlockWords, 0, outputBlockLength, outputFlags | Blake3ManagedCore.Root, MemoryMarshal.Cast<byte, uint>(hash));
+            return;
+        }
+
         WriteRootOutput(outputChainingValue, outputBlockWords, outputBlockLength, outputFlags, offset, hash);
     }
 
