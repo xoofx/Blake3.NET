@@ -151,6 +151,30 @@ namespace Blake3.Tests
         }
 
         [Test]
+        public void TestEmptyOutputPreservesState()
+        {
+            Hasher.Hash(ReadOnlySpan<byte>.Empty, Span<byte>.Empty);
+            Hasher.Hash(SimpleData, Span<byte>.Empty);
+
+            using var hasher = Hasher.New();
+            hasher.Update(SimpleData);
+            hasher.Finalize(Span<byte>.Empty);
+            hasher.Finalize(42UL, Span<byte>.Empty);
+            Assert.AreEqual(Hasher.Hash(SimpleData), hasher.Finalize());
+        }
+
+        [Test]
+        public void TestEmptyOutputStillValidatesArgumentsAndState()
+        {
+            var hasher = Hasher.New();
+            hasher.Dispose();
+
+            Assert.Throws<NullReferenceException>(() => hasher.Finalize(Span<byte>.Empty));
+            Assert.Throws<NullReferenceException>(() => hasher.Finalize(42UL, Span<byte>.Empty));
+            Assert.Throws<ArgumentOutOfRangeException>(() => hasher.Finalize(-1L, Span<byte>.Empty));
+        }
+
+        [Test]
         public void TestFinalizeWithNegativeOffset()
         {
             using var hasher = Hasher.New();
