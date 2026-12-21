@@ -10,8 +10,8 @@ Blake3.NET provides two fast, SIMD-accelerated implementations of the
 > **Breaking change in 3.0:** In versions 2.x and earlier, the `Blake3` package uses the native Rust
 > implementation. Starting with 3.0, `Blake3` is fully managed. To keep using the native implementation
 > when upgrading, replace the `Blake3` package reference with `Blake3.Native`. Both packages retain the
-> `Blake3` namespace and the same public API, so this package-reference change should not require source
-> changes.
+> `Blake3` namespace and the same hashing method signatures. The managed `Hasher` is a class;
+> the native `Hasher` is a struct that owns a native handle. Copying either does not clone its state.
 
 > `Blake3.Native` bundles [BLAKE3 1.8.9](https://github.com/BLAKE3-team/BLAKE3/releases/tag/1.8.9), built with Rust 1.100.1.
 
@@ -19,7 +19,7 @@ Blake3.NET provides two fast, SIMD-accelerated implementations of the
 
 - Compatible with .NET 8+, trimming, and NativeAOT.
 - `Span`-friendly API with either a fully managed or native implementation.
-- API similar to the [BLAKE3 Rust API](https://docs.rs/blake3/1.8.9/blake3/).
+- [Rust API comparison](doc/rust-api.md) for both .NET packages.
 - CPU SIMD Hardware accelerated with dynamic CPU feature detection.
   - Multiple [platforms](#platforms) supported.
 - Incremental update API via `Hasher`.
@@ -40,8 +40,8 @@ dotnet add package Blake3.Native
 
 The `Blake3` package uses runtime-selected scalar and 128/256/512-bit SIMD code implemented
 entirely in .NET and has no native library dependency. `Blake3.Native` uses the optimized Rust
-implementation through native interop. Switching packages does not require source changes. A project
-should reference only one package because both intentionally define the same fully qualified public types.
+implementation through native interop. Reference only one package because both define the same
+fully qualified public type names.
 
 ## Usage
 
