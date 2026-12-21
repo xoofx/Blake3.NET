@@ -205,9 +205,24 @@ public sealed class Hasher : IDisposable
     /// </summary>
     /// <param name="data">The bytes to hash.</param>
     /// <exception cref="ObjectDisposedException">This instance has been disposed.</exception>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Update(ReadOnlySpan<byte> data)
     {
         ThrowIfDisposed();
+        // A full block may be the final block. Compress it only when another byte arrives.
+        var length = _blockLength;
+        if (data.Length <= Blake3ManagedCore.BlockLength - length)
+        {
+            data.CopyTo(Block[length..]);
+            _blockLength = length + data.Length;
+            return;
+        }
+
+        UpdateAcrossBlocks(data);
+    }
+
+    private void UpdateAcrossBlocks(ReadOnlySpan<byte> data)
+    {
         Span<uint> chunkChainingValue = stackalloc uint[8];
 
         while (!data.IsEmpty)

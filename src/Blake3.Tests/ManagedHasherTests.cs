@@ -36,6 +36,28 @@ public class ManagedHasherTests
     ];
 
     [Test]
+    public void SmallWritesMatchNativeAcrossBlockAndChunkBoundaries()
+    {
+        var input = CreateVectorInput(1040);
+        using var managed = ManagedHasher.NewKeyed(VectorKey);
+        using var native = Hasher.NewKeyed(VectorKey);
+        var offset = 0;
+        ReadOnlySpan<int> widths = [1, 1, 2, 4, 8];
+        while (offset < input.Length)
+        {
+            foreach (var width in widths)
+            {
+                managed.Update(input.AsSpan(offset, width));
+                offset += width;
+            }
+
+            managed.Update(ReadOnlySpan<byte>.Empty);
+            native.Update(input.AsSpan(offset - 16, 16));
+            AssertManagedHashEqualsNative(managed.Finalize(), native.Finalize(), $"Length {offset}");
+        }
+    }
+
+    [Test]
     public void OfficialEmptyInputVectorMatches()
     {
         const string expected =
