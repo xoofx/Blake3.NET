@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using NUnit.Framework;
 
@@ -112,14 +113,41 @@ namespace Blake3.Tests
         }
 
         [Test]
-        public void TestUpdateWithJoinEmptySpan()
+        public void TestEmptyUpdatesPreserveHash()
         {
             using var hasher = Hasher.New();
-            hasher.UpdateWithJoin(ReadOnlySpan<byte>.Empty);
-            var hash = hasher.Finalize();
-            using var hasher2 = Hasher.New();
-            var expected = hasher2.Finalize();
-            Assert.AreEqual(expected, hash);
+            using var reference = Hasher.New();
+
+            CheckEmptyUpdates();
+            hasher.Update(SimpleData);
+            reference.Update(SimpleData);
+            CheckEmptyUpdates();
+
+            ReadOnlySpan<int> values = [1, 2, 3];
+            hasher.UpdateWithJoin<int>(values);
+            reference.Update(MemoryMarshal.AsBytes(values));
+            CheckEmptyUpdates();
+
+            void CheckEmptyUpdates()
+            {
+                hasher.Update(ReadOnlySpan<byte>.Empty);
+                hasher.Update<int>(ReadOnlySpan<int>.Empty);
+                hasher.UpdateWithJoin(ReadOnlySpan<byte>.Empty);
+                hasher.UpdateWithJoin<int>(ReadOnlySpan<int>.Empty);
+                Assert.AreEqual(reference.Finalize(), hasher.Finalize());
+            }
+        }
+
+        [Test]
+        public void TestEmptyUpdatesRejectDisposedHasher()
+        {
+            var hasher = Hasher.New();
+            hasher.Dispose();
+
+            Assert.Throws<NullReferenceException>(() => hasher.Update(ReadOnlySpan<byte>.Empty));
+            Assert.Throws<NullReferenceException>(() => hasher.Update<int>(ReadOnlySpan<int>.Empty));
+            Assert.Throws<NullReferenceException>(() => hasher.UpdateWithJoin(ReadOnlySpan<byte>.Empty));
+            Assert.Throws<NullReferenceException>(() => hasher.UpdateWithJoin<int>(ReadOnlySpan<int>.Empty));
         }
 
         [Test]

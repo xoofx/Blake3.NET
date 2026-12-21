@@ -139,14 +139,8 @@ public unsafe partial struct Hasher : IDisposable
     /// The 8 KiB buffer currently used by std::io::copy is enough to leverage AVX2, for example, but not enough to leverage AVX-512.
     /// A 16 KiB buffer is large enough to leverage all currently supported SIMD instruction sets.
     /// </remarks>
-    public void Update(ReadOnlySpan<byte> data)
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            FastUpdate(_hasher, ptr, data.Length);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void Update(ReadOnlySpan<byte> data) => UpdateCore(data, join: false);
 
     /// <summary>
     /// Add input data to the hash state. You can call this any number of times.
@@ -160,14 +154,8 @@ public unsafe partial struct Hasher : IDisposable
     /// The 8 KiB buffer currently used by std::io::copy is enough to leverage AVX2, for example, but not enough to leverage AVX-512.
     /// A 16 KiB buffer is large enough to leverage all currently supported SIMD instruction sets.
     /// </remarks>
-    public void Update<T>(ReadOnlySpan<T> data) where T : unmanaged
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            FastUpdate(_hasher, ptr, data.Length * sizeof(T));
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void Update<T>(ReadOnlySpan<T> data) where T : unmanaged => UpdateCore(data, join: false);
 
     /// <summary>
     /// Add input bytes to the hash state, as with update, but potentially using multi-threading.
@@ -181,14 +169,8 @@ public unsafe partial struct Hasher : IDisposable
     /// Where memory mapping is not possible, good multi-threading performance requires doing IO on a background thread, to avoid sleeping all your worker threads while the input buffer is (serially) refilled.
     /// This is quite complicated compared to memory mapping.
     /// </remarks>
-    public void UpdateWithJoin(ReadOnlySpan<byte> data)
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            blake3_update_rayon(_hasher, ptr, (void*)data.Length);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void UpdateWithJoin(ReadOnlySpan<byte> data) => UpdateCore(data, join: true);
 
     /// <summary>
     /// Add input data span to the hash state, as with update, but potentially using multi-threading.
@@ -202,15 +184,8 @@ public unsafe partial struct Hasher : IDisposable
     /// Where memory mapping is not possible, good multi-threading performance requires doing IO on a background thread, to avoid sleeping all your worker threads while the input buffer is (serially) refilled.
     /// This is quite complicated compared to memory mapping.
     /// </remarks>
-    public void UpdateWithJoin<T>(ReadOnlySpan<T> data) where T : unmanaged
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            void* size = (void*) (IntPtr) (data.Length * sizeof(T));
-            blake3_update_rayon(_hasher, ptr, size);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void UpdateWithJoin<T>(ReadOnlySpan<T> data) where T : unmanaged => UpdateCore(data, join: true);
 
     /// <summary>
     /// Finalize the hash state and return the Hash of the input.
@@ -340,15 +315,28 @@ public unsafe partial struct Hasher : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FastUpdate(void* hasher, void* ptr, long size)
+    private void UpdateCore<T>(ReadOnlySpan<T> data, bool join) where T : unmanaged
     {
-        if (size <= LimitPreemptive)
+        if (_hasher == null) ThrowNullReferenceException();
+
+        // Pinning an empty span can yield null, which Rust slices forbid even at length zero.
+        if (data.IsEmpty) return;
+
+        var size = (nuint)data.Length * (nuint)sizeof(T);
+        fixed (void* ptr = data)
         {
-            blake3_update(hasher, ptr, (void*)size);
-        }
-        else
-        {
-            blake3_update_preemptive(hasher, ptr, (void*)size);
+            if (join)
+            {
+                blake3_update_rayon(_hasher, ptr, (void*)size);
+            }
+            else if (size <= LimitPreemptive)
+            {
+                blake3_update(_hasher, ptr, (void*)size);
+            }
+            else
+            {
+                blake3_update_preemptive(_hasher, ptr, (void*)size);
+            }
         }
     }
 

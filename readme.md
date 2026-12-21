@@ -61,9 +61,9 @@ hasher.Update(Encoding.UTF8.GetBytes("BLAKE3"));
 var hash = hasher.Finalize();
 ```
 
-With either package, `Hasher.UpdateWithJoin` hashes large aligned subtrees in parallel and preserves
-the exact incremental semantics of `Update`; smaller inputs stay on the serial path to avoid scheduling
-overhead.
+With either package, passing an empty span to `Update` or `UpdateWithJoin` leaves the hash
+unchanged. `UpdateWithJoin` hashes large aligned subtrees in parallel and preserves the exact
+incremental semantics of `Update`; smaller inputs stay on the serial path to avoid scheduling overhead.
 
 Or seek in the output "stream" to any position:
 
