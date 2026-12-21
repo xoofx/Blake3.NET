@@ -9,13 +9,18 @@ namespace Blake3.Benchmarks;
 /// <summary>Hashes repeated groups of small fields, including construction and disposal.</summary>
 public class SmallUpdateBenchmarks : Blake3BenchmarkBase
 {
+    private static ReadOnlySpan<byte> Key => "0123456789abcdef0123456789abcdef"u8;
+
+    [Params(false, true)]
+    public bool Keyed { get; set; }
+
     [Params(64, 256, 1024)]
     public override int N { get; set; }
 
     [Benchmark(Baseline = true)]
     public byte Managed()
     {
-        using var hasher = Hasher.New();
+        using var hasher = Keyed ? Hasher.NewKeyed(Key) : Hasher.New();
         var data = Data.AsSpan();
         while (!data.IsEmpty)
         {
@@ -32,7 +37,7 @@ public class SmallUpdateBenchmarks : Blake3BenchmarkBase
     [Benchmark]
     public byte Native()
     {
-        using var hasher = NativeHasher.New();
+        using var hasher = Keyed ? NativeHasher.NewKeyed(Key) : NativeHasher.New();
         var data = Data.AsSpan();
         while (!data.IsEmpty)
         {

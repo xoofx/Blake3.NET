@@ -58,6 +58,21 @@ public class ManagedHasherTests
     }
 
     [Test]
+    public void ResetAcrossFirstChunkBoundaryMatchesNative()
+    {
+        var input = CreateVectorInput(4097);
+        using var managed = ManagedHasher.NewKeyed(VectorKey);
+        foreach (var length in new[] { 0, 1024, 1025, 64, 4097, 1024 })
+        {
+            managed.Reset();
+            using var native = Hasher.NewKeyed(VectorKey);
+            native.Update(input.AsSpan(0, length));
+            managed.Update(input.AsSpan(0, length));
+            AssertManagedHashEqualsNative(managed.Finalize(), native.Finalize(), $"Length {length}");
+        }
+    }
+
+    [Test]
     public void OfficialEmptyInputVectorMatches()
     {
         const string expected =
@@ -257,6 +272,29 @@ public class ManagedHasherTests
             AssertManagedHashEqualsNative(managedKeyed.Finalize(), nativeKeyed.Finalize());
             AssertManagedHashEqualsNative(managedDerived.Finalize(), nativeDerived.Finalize());
         });
+    }
+
+    [TestCase(0)]
+    [TestCase(64)]
+    [TestCase(1024)]
+    [TestCase(1025)]
+    [TestCase(4097)]
+    public void DefaultDigestMatchesNativeInUnalignedSlice(int length)
+    {
+        var input = CreateVectorInput(length);
+        using var native = Hasher.NewKeyed(VectorKey);
+        using var managed = ManagedHasher.NewKeyed(VectorKey);
+        native.Update(input);
+        managed.Update(input);
+
+        foreach (var offset in new[] { 0UL, 1UL, 63UL })
+        {
+            var expected = CreateVectorInput(Hash.Size + 2);
+            var actual = expected.ToArray();
+            native.Finalize(offset, expected.AsSpan(1, Hash.Size));
+            managed.Finalize(offset, actual.AsSpan(1, Hash.Size));
+            Assert.That(actual, Is.EqualTo(expected), $"offset={offset}");
+        }
     }
 
     [Test]
