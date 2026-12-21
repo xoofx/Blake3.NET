@@ -14,10 +14,10 @@
 
 ## Method and environments
 
-These results use the code merged in [#41](https://github.com/xoofx/Blake3.NET/pull/41)
-(`6288d8d`). [BenchmarkDotNet](https://github.com/dotnet/BenchmarkDotNet/) 0.16.0-preview.2
-ran each case in Release mode with one launch, three warmup iterations and three measurement
-iterations (`ShortRun`). The input bytes come from a fixed random seed.
+The original comparisons use the code merged in [#41](https://github.com/xoofx/Blake3.NET/pull/41)
+(`6288d8d`). The [3.1 API benchmarks](#31-api-benchmarks) are a separate run. Both use
+[BenchmarkDotNet](https://github.com/dotnet/BenchmarkDotNet/) 0.16.0-preview.2 in Release mode
+with one launch, three warmup iterations and three measurement iterations (`ShortRun`).
 
 | CPU | Cores / threads | OS | .NET SDK | Runtime |
 |---|---:|---|---|---|
@@ -384,3 +384,68 @@ The input size at which parallel hashing pays off depends on the CPU and availab
 |                          |          |           |            |          |       |         |        |           |             |
 | 'Blake3 parallel'        | 10000000 | 325.82 μs |   3.966 μs | 0.217 μs |  1.00 |    0.00 | 0.4883 |    4591 B |        1.00 |
 | 'Blake3 native parallel' | 10000000 | 623.91 μs |  28.901 μs | 1.584 μs |  1.91 |    0.00 |      - |         - |        0.00 |
+
+## 3.1 API benchmarks
+
+These measurements use `aebcfb9` and BLAKE3 1.8.9 on the two machines above. Each cell reports
+the mean for one operation. Managed allocations were identical across architectures.
+BenchmarkDotNet does not count native heap allocations.
+
+### One-shot keyed hashing and key derivation
+
+`KeyedHashBenchmarks` uses a fixed 32-byte key or a short context string. Neither implementation
+allocated managed memory in these cases.
+
+| Operation | Input | x64 managed | x64 native | ARM64 managed | ARM64 native |
+|---|---:|---:|---:|---:|---:|
+| `HashKeyed` | 64 B | 49.15 ns | 58.92 ns | 46.18 ns | 54.80 ns |
+| `DeriveKey` | 64 B | 146.49 ns | 161.06 ns | 101.76 ns | 121.47 ns |
+| `HashKeyed` | 1,025 B | 1,273.45 ns | 1,133.31 ns | 774.11 ns | 790.18 ns |
+| `DeriveKey` | 1,025 B | 1,197.15 ns | 1,227.25 ns | 844.47 ns | 855.10 ns |
+| `HashKeyed` | 64 KiB | 5,180.56 ns | 5,159.20 ns | 17,429.91 ns | 24,925.92 ns |
+| `DeriveKey` | 64 KiB | 5,281.86 ns | 5,188.04 ns | 17,536.75 ns | 25,031.22 ns |
+
+### Cloning and byte counts
+
+`HasherCloneBenchmarks` copies a hasher, reads `BytesProcessed` on the copy, then disposes it.
+Hashing the prefix is outside the measurement. Each managed clone allocated 64 B; the native
+wrapper allocated no managed memory.
+
+| Operation | Input | x64 managed | x64 native | ARM64 managed | ARM64 native |
+|---|---:|---:|---:|---:|---:|
+| `Clone` + count | 64 B | 15.54 ns | 38.80 ns | 13.94 ns | 34.89 ns |
+| `Clone` + count | 64 KiB | 36.15 ns | 40.73 ns | 42.71 ns | 36.06 ns |
+
+### Hexadecimal text
+
+`HashTextBenchmarks` measures the implementation shared by both packages. The digest and
+input string are prepared before timing. `TryFormat` writes into a reusable 64-character buffer.
+
+| Operation | x64 | ARM64 | Allocated |
+|---|---:|---:|---:|
+| `ToString()` | 21.05 ns | 21.11 ns | 152 B |
+| `TryFormat` | 13.94 ns | 15.98 ns | 0 B |
+| `Parse(string)` | 25.01 ns | 27.03 ns | 0 B |
+| `TryParse(ReadOnlySpan<char>)` | 27.10 ns | 25.09 ns | 0 B |
+
+### Stream hashing
+
+`StreamHashingBenchmarks` rewinds and hashes a reusable `MemoryStream` whose asynchronous
+reads complete synchronously. These results exclude file I/O and do not predict the cost of
+waiting for a stream. The managed package allocated 64 B per operation; the native wrapper
+allocated no managed memory.
+
+| Operation | Input | x64 managed | x64 native | ARM64 managed | ARM64 native |
+|---|---:|---:|---:|---:|---:|
+| `Hash` | 1 KiB | 1.536 μs | 1.397 μs | 1.263 μs | 1.013 μs |
+| `HashAsync` | 1 KiB | 1.534 μs | 1.389 μs | 1.267 μs | 1.074 μs |
+| `Hash` | 64 KiB | 11.173 μs | 5.915 μs | 21.251 μs | 26.273 μs |
+| `HashAsync` | 64 KiB | 11.289 μs | 6.159 μs | 21.260 μs | 26.679 μs |
+| `Hash` | 1 MiB | 175.794 μs | 95.097 μs | 341.221 μs | 421.556 μs |
+| `HashAsync` | 1 MiB | 185.776 μs | 95.938 μs | 338.803 μs | 423.632 μs |
+
+To run just these cases from `src/Blake3.Benchmarks`:
+
+```sh
+dotnet run -c Release -- --filter '*KeyedHashBenchmarks*' '*HasherCloneBenchmarks*' '*HashTextBenchmarks*' '*StreamHashingBenchmarks*'
+```
