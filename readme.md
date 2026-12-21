@@ -65,6 +65,19 @@ With either package, passing an empty span to `Update` or `UpdateWithJoin` leave
 unchanged. `UpdateWithJoin` hashes large aligned subtrees in parallel and preserves the exact
 incremental semantics of `Update`; smaller inputs stay on the serial path to avoid scheduling overhead.
 
+Use `Clone()` to hash different suffixes without processing a shared prefix twice.
+`BytesProcessed` includes the shared prefix and returns to zero on `Reset()`.
+
+```c#
+using var prefix = Blake3.Hasher.New();
+prefix.Update("prefix:"u8);
+using var branch = prefix.Clone();
+prefix.Update("first"u8);
+branch.Update("second"u8);
+var first = prefix.Finalize();
+var second = branch.Finalize();
+```
+
 Or seek in the output "stream" to any position:
 
 ```c#

@@ -88,6 +88,31 @@ public unsafe partial struct Hasher : IDisposable
     }
 
     /// <summary>
+    /// Gets the number of input bytes hashed since construction or the last <see cref="Reset"/>.
+    /// </summary>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public readonly ulong BytesProcessed
+    {
+        get
+        {
+            if (_hasher == null) ThrowNullReferenceException();
+            return blake3_count(_hasher);
+        }
+    }
+
+    /// <summary>
+    /// Copies the current hash state, including the mode, key and input processed so far.
+    /// Unlike struct assignment, this creates a separate native handle.
+    /// </summary>
+    /// <returns>An independent hasher that must be disposed separately.</returns>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public readonly Hasher Clone()
+    {
+        if (_hasher == null) ThrowNullReferenceException();
+        return new Hasher(blake3_clone(_hasher));
+    }
+
+    /// <summary>
     /// Dispose this instance.
     /// </summary>
     public void Dispose()
@@ -379,6 +404,15 @@ public unsafe partial struct Hasher : IDisposable
     [SuppressGCTransition]
     [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
     private static partial void* blake3_new();
+
+    [LibraryImport(DllName)]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+    private static partial void* blake3_clone(void* hasher);
+
+    [LibraryImport(DllName)]
+    [SuppressGCTransition]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+    private static partial ulong blake3_count(void* hasher);
 
     [LibraryImport(DllName)]
     [SuppressGCTransition]

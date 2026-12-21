@@ -20,12 +20,12 @@ Both `Blake3` and `Blake3.Native` support the core hashing modes of the
 | `finalize` | `Finalize()` returns the default digest. Finalizing does not consume or reset the hasher. |
 | `finalize_xof`, `OutputReader::fill` | `Finalize(output)` starts at byte zero. `Finalize(offset, output)` reads at a specified byte offset. |
 | `OutputReader::position`, `set_position`, `Read`, `Seek` | No stateful output reader. Track the offset in the caller and keep the hasher unchanged between reads. |
-| `count`, `Clone` | No byte-count accessor or independent state clone. Count input bytes in the caller if needed. |
+| `count`, `Clone` | `BytesProcessed` counts input bytes since construction or reset. `Clone()` creates an independent hasher with the same input so far. |
 | `update_mmap`, `update_mmap_rayon` | No built-in memory-mapped file helpers. |
 
 Use `using` to dispose each hasher once. The managed hasher is a reference type; the native
 struct holds a pointer. Assigning a native hasher to another variable copies the handle, not
-the underlying state. Do not dispose or use a second copy independently.
+the underlying state. Use `Clone()` instead when the two copies need independent lifetimes.
 
 ## Digest representation
 

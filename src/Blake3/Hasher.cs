@@ -30,7 +30,9 @@ public sealed class Hasher : IDisposable
     // The key and current chaining value occupy eight words each, followed by the block.
     private const int BlockOffset = 2 * ChainingValueLength;
     private const int BlockWords = Blake3ManagedCore.BlockLength / sizeof(uint);
-    private uint[] _state = ArrayPool<uint>.Shared.Rent(BlockOffset + BlockWords);
+    private const int StateWords = BlockOffset + BlockWords;
+    private const int StackWords = Blake3ManagedCore.MaximumDepth * ChainingValueLength;
+    private uint[] _state = ArrayPool<uint>.Shared.Rent(StateWords);
     private uint[] _chainingValueStack = Array.Empty<uint>();
     private readonly uint _flags;
 
@@ -55,6 +57,45 @@ public sealed class Hasher : IDisposable
         keyWords.CopyTo(ChunkChainingValue);
         Block.Clear();
         _flags = flags;
+    }
+
+    private Hasher(Hasher source)
+    {
+        source._state.AsSpan(0, StateWords).CopyTo(_state);
+        _flags = source._flags;
+        _chunkCounter = source._chunkCounter;
+        _blockLength = source._blockLength;
+        _blocksCompressed = source._blocksCompressed;
+        _stackLength = source._stackLength;
+        if (_stackLength != 0)
+        {
+            _chainingValueStack = ArrayPool<uint>.Shared.Rent(StackWords);
+            source.ChainingValueStack[..(_stackLength * ChainingValueLength)].CopyTo(_chainingValueStack);
+        }
+    }
+
+    /// <summary>
+    /// Gets the number of input bytes hashed since construction or the last <see cref="Reset"/>.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">This instance has been disposed.</exception>
+    public ulong BytesProcessed
+    {
+        get
+        {
+            ThrowIfDisposed();
+            return _chunkCounter * Blake3ManagedCore.ChunkLength + (uint)ChunkStateLength;
+        }
+    }
+
+    /// <summary>
+    /// Copies the current hash state, including the mode, key and input processed so far.
+    /// </summary>
+    /// <returns>An independent hasher that must be disposed separately.</returns>
+    /// <exception cref="ObjectDisposedException">This instance has been disposed.</exception>
+    public Hasher Clone()
+    {
+        ThrowIfDisposed();
+        return new Hasher(this);
     }
 
     /// <summary>
@@ -512,8 +553,7 @@ public sealed class Hasher : IDisposable
         get => MemoryMarshal.AsBytes(_state.AsSpan(BlockOffset, BlockWords));
     }
 
-    private Span<uint> ChainingValueStack =>
-        _chainingValueStack.AsSpan(0, Blake3ManagedCore.MaximumDepth * ChainingValueLength);
+    private Span<uint> ChainingValueStack => _chainingValueStack.AsSpan(0, StackWords);
 
     private int ChunkStateLength => (_blocksCompressed * Blake3ManagedCore.BlockLength) + _blockLength;
 
@@ -732,7 +772,7 @@ public sealed class Hasher : IDisposable
         // The final chunk stays in the chunk state, so single-chunk inputs never need a stack.
         if (_chainingValueStack.Length == 0)
         {
-            _chainingValueStack = ArrayPool<uint>.Shared.Rent(Blake3ManagedCore.MaximumDepth * ChainingValueLength);
+            _chainingValueStack = ArrayPool<uint>.Shared.Rent(StackWords);
         }
 
         value.CopyTo(ChainingValueStack.Slice(_stackLength * ChainingValueLength, ChainingValueLength));
