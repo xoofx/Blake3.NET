@@ -114,19 +114,16 @@ The `Blake3` package has no native runtime dependency and can run on any platfor
 
 ## Benchmarks
 
-Starting with version 3.0, the `Blake3` package matches or exceeds the native Rust BLAKE3
-implementation without shipping or loading a native library. Benchmarks on .NET 11 using an AMD
-Ryzen 9 9950X (x64, AVX-512) and an Apple M4 Pro (ARM64, NEON) show that:
+These .NET 11 benchmarks compare the fully managed `Blake3` package with `Blake3.Native`,
+which wraps the official Rust implementation. The tests ran on an AMD Ryzen 9 9950X
+(x64, AVX-512) and an Apple M4 Pro (ARM64, NEON).
 
-- On x64 (AVX-512), serial `Blake3` **matches or beats `Blake3.Native`** from 4 bytes through 1 MB
-  (**1.00× to 1.34× faster**, ~13.0–13.5 GB/s on 64 KiB–1 MB) and is within **0.9%** at 10 MB.
-- On ARM64 (NEON), serial `Blake3` **beats `Blake3.Native` at every measured size** from 4 bytes
-  through 10 MB (**1.03× to 1.23× faster** on 4 B–10 KB and **1.46× to 1.51× faster** on
-  64 KiB–10 MB, ~3.96 GB/s).
-- `Hasher.UpdateWithJoin` scales strongly across cores: at 10 MB it reaches **~122 GB/s** on x64
-  (**9.6× faster** than serial `Blake3` and **2.14× faster** than native parallel) and **~30.9 GB/s**
-  on ARM64 (**7.8× faster** than serial `Blake3` and **1.84× faster** than native parallel).
-- The serial `Blake3` and `Blake3.Native` paths perform these benchmarks without managed allocations.
+- **Small updates:** Hashing 1 KiB in 320 calls took 1.31 µs on x64 and 1.14 µs on ARM64,
+  compared with 2.78 µs and 2.38 µs for the native wrapper.
+- **One-shot hashing:** Managed `Hasher.Hash` had a lower mean at 10 of 11 input sizes on x64
+  and all 11 sizes on ARM64. Neither implementation allocated managed memory.
+- **Parallel hashing:** At 10 MB, managed `Hasher.UpdateWithJoin` reached about **130 GB/s**
+  on x64 and **31.4 GB/s** on ARM64, respectively 1.70× and 2.00× native parallel throughput.
 
 See the [full benchmark methodology and results](doc/benchmarks.md) for the x64 and ARM64
 environments, comparisons with other hash implementations, and explicit parallel measurements.

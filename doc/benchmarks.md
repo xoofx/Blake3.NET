@@ -2,262 +2,313 @@
 
 [Back to the main README](../readme.md)
 
-These benchmarks use [BenchmarkDotNet](https://github.com/dotnet/BenchmarkDotNet/) with fixed,
-randomly generated input data. They cover four focused comparisons:
+> **Highlights**
+>
+> - For 20 to 320 small `Hasher.Update` calls, the managed fast path reduced total hashing time
+>   by **43–58% on x64** and **37–53% on ARM64**. Each operation still allocated 80 B.
+> - For one-shot hashing, managed `Blake3` had a lower mean than `Blake3.Native` at 10 of 11
+>   sizes on x64 and all 11 sizes on ARM64. Neither implementation allocated managed memory.
+> - At 10 MB, managed `Hasher.UpdateWithJoin` reached **130 GB/s on x64** and **31.4 GB/s on
+>   ARM64**, about 9.7× and 8.4× the respective serial throughput.
 
-- Incremental hashing with `SmallUpdateBenchmarks` compares managed and native hashers over
-  64, 256 and 1024 bytes. Each 16-byte group is written in five calls (1, 1, 2, 4 and 8 bytes).
-  Each operation includes creating, finalizing and disposing one hasher.
-- Serial one-shot hashing with this repository's fully managed `Blake3` package and the
-  `Blake3.Native` wrapper around the SIMD-optimized official Rust implementation, measured on x64
-  and ARM64 on .NET 11.
-- Explicit parallel hashing with `Hasher.UpdateWithJoin` from `Blake3` and `Blake3.Native`, measured
-  on x64 and ARM64 on .NET 11 for inputs from 512 KiB to 10 MB.
-- One-shot hashing with `Blake3` and other .NET hash implementations, measured on x64 on .NET 10:
-  [`Blake3.Managed`](https://www.nuget.org/packages/Blake3.Managed/) 1.2.1 (shown as
-  `Blake3 managed (ext)`), [Blake2Fast](https://github.com/saucecontrol/Blake2Fast), and
-  `System.Security.Cryptography.SHA256`.
+## Method and environments
+
+These results use the code merged in [#40](https://github.com/xoofx/Blake3.NET/pull/40)
+(`050d5d3`). [BenchmarkDotNet](https://github.com/dotnet/BenchmarkDotNet/) 0.16.0-preview.2
+ran each case in Release mode with one launch, three warmup iterations and three measurement
+iterations (`ShortRun`). The input bytes come from a fixed random seed.
+
+| CPU | Cores / threads | OS | .NET SDK | Runtime |
+|---|---:|---|---|---|
+| AMD Ryzen 9 9950X (x64, AVX-512) | 16 / 32 | Windows 11 (10.0.26300.10251) | 11.0.101 | .NET 11.0.1 |
+| Apple M4 Pro (ARM64, NEON) | 14 / 14 | macOS 27.2.1 (26B131) | 11.0.100 | .NET 11.0.0 |
+
+To reproduce the full suite, run this from the repository root:
+
+```sh
+cd src/Blake3.Benchmarks
+dotnet run -c Release -- --filter '*'
+```
+
+In the BenchmarkDotNet tables, `N` is the input size in bytes. `Ratio` compares elapsed time
+with the first method at the same size, so a ratio above 1 means the method took longer.
+`Allocated` counts managed allocations only. Small differences in a short run may not repeat.
+
+## Incremental hashing (`Hasher.Update`)
+
+`SmallUpdateBenchmarks` writes each 16-byte group in five calls (1, 1, 2, 4 and 8 bytes).
+Each operation includes creating, finalizing and disposing one hasher. The comparison below
+uses the same benchmark before (`04309da`) and after (`21a78f3`) the managed fast path for
+writes that fit in the current block. The reduction is in mean time for the whole operation.
+
+| Input | Calls | x64 before | x64 after | Reduction | ARM64 before | ARM64 after | Reduction |
+|------:|------:|-----------:|----------:|----------:|-------------:|------------:|----------:|
+| 64 B | 20 | 253.4 ns | 145.1 ns | 42.7% | 217.1 ns | 136.7 ns | 37.0% |
+| 256 B | 80 | 857.7 ns | 383.6 ns | 55.3% | 664.5 ns | 339.9 ns | 48.8% |
+| 1 KiB | 320 | 3,100.1 ns | 1,306.3 ns | 57.9% | 2,434.2 ns | 1,136.4 ns | 53.3% |
+
+The following tables compare the optimized managed implementation with the native Rust wrapper.
+
+### AMD Ryzen 9 9950X (x64)
+
+| Method  | N    | Mean       | Error     | StdDev  | Ratio | RatioSD | Gen0   | Code Size | Allocated | Alloc Ratio |
+|-------- |----- |-----------:|----------:|--------:|------:|--------:|-------:|----------:|----------:|------------:|
+| Managed | 64   |   145.1 ns |  16.40 ns | 0.90 ns |  1.00 |    0.00 | 0.0048 |  10,060 B |      80 B |        1.00 |
+| Native  | 64   |   181.4 ns |  16.05 ns | 0.88 ns |  1.25 |    0.01 |      - |     933 B |         - |        0.00 |
+|         |      |            |           |         |       |         |        |           |           |             |
+| Managed | 256  |   383.6 ns | 181.46 ns | 9.95 ns |  1.00 |    0.00 | 0.0048 |  12,911 B |      80 B |        1.00 |
+| Native  | 256  |   693.2 ns | 106.21 ns | 5.82 ns |  1.81 |    0.04 |      - |     933 B |         - |        0.00 |
+|         |      |            |           |         |       |         |        |           |           |             |
+| Managed | 1024 | 1,306.3 ns |  86.57 ns | 4.75 ns |  1.00 |    0.00 | 0.0038 |  13,043 B |      80 B |        1.00 |
+| Native  | 1024 | 2,779.7 ns | 161.25 ns | 8.84 ns |  2.13 |    0.01 |      - |     933 B |         - |        0.00 |
+
+### Apple M4 Pro (ARM64)
+
+| Method  | N    | Mean       | Error    | StdDev  | Ratio | Gen0   | Allocated | Alloc Ratio |
+|-------- |----- |-----------:|---------:|--------:|------:|-------:|----------:|------------:|
+| Managed | 64   |   136.7 ns |  2.67 ns | 0.15 ns |  1.00 | 0.0095 |      80 B |        1.00 |
+| Native  | 64   |   171.2 ns | 10.99 ns | 0.60 ns |  1.25 |      - |         - |        0.00 |
+|         |      |            |          |         |       |        |           |             |
+| Managed | 256  |   339.9 ns | 52.01 ns | 2.85 ns |  1.00 | 0.0095 |      80 B |        1.00 |
+| Native  | 256  |   608.1 ns | 38.92 ns | 2.13 ns |  1.79 |      - |         - |        0.00 |
+|         |      |            |          |         |       |        |           |             |
+| Managed | 1024 | 1,136.4 ns | 32.97 ns | 1.81 ns |  1.00 | 0.0095 |      80 B |        1.00 |
+| Native  | 1024 | 2,376.6 ns | 33.15 ns | 1.82 ns |  2.09 |      - |         - |        0.00 |
+
+## Serial: `Blake3` vs `Blake3.Native` (`Hasher.Hash`)
+
+At 512 KiB on x64, the full run favored native (38.56 µs vs 40.55 µs). A separate rerun
+measured 38.63 µs for native and 38.67 µs for managed. The tables use the full run throughout.
+
+### AMD Ryzen 9 9950X (x64)
+
+| Method           | N        | Mean          | Error         | StdDev       | Ratio | RatioSD | Code Size | Allocated | Alloc Ratio |
+|----------------- |--------- |--------------:|--------------:|-------------:|------:|--------:|----------:|----------:|------------:|
+| 'Blake3 default' | 4        |      68.70 ns |      5.694 ns |     0.312 ns |  1.00 |    0.00 |   2,261 B |         - |          NA |
+| 'Blake3 native'  | 4        |      76.84 ns |      3.414 ns |     0.187 ns |  1.12 |    0.00 |     352 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 100      |     109.73 ns |     24.127 ns |     1.322 ns |  1.00 |    0.00 |   2,239 B |         - |          NA |
+| 'Blake3 native'  | 100      |     140.02 ns |     43.785 ns |     2.400 ns |  1.28 |    0.02 |     352 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 1000     |     966.54 ns |      9.144 ns |     0.501 ns |  1.00 |    0.00 |   2,246 B |         - |          NA |
+| 'Blake3 native'  | 1000     |   1,017.11 ns |     43.780 ns |     2.400 ns |  1.05 |    0.00 |     352 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 10000    |   2,332.94 ns |     64.980 ns |     3.562 ns |  1.00 |    0.00 |  24,392 B |         - |          NA |
+| 'Blake3 native'  | 10000    |   3,119.28 ns |    615.785 ns |    33.753 ns |  1.34 |    0.01 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 65536    |   4,998.04 ns |    356.094 ns |    19.519 ns |  1.00 |    0.00 |  28,208 B |         - |          NA |
+| 'Blake3 native'  | 65536    |   5,124.07 ns |  2,157.385 ns |   118.254 ns |  1.03 |    0.02 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 100000   |   9,039.20 ns |    257.205 ns |    14.098 ns |  1.00 |    0.00 |  30,622 B |         - |          NA |
+| 'Blake3 native'  | 100000   |   9,448.43 ns |    687.762 ns |    37.699 ns |  1.05 |    0.00 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 131072   |   9,763.03 ns |    577.456 ns |    31.652 ns |  1.00 |    0.00 |  28,208 B |         - |          NA |
+| 'Blake3 native'  | 131072   |   9,809.51 ns |    539.256 ns |    29.558 ns |  1.00 |    0.00 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 262144   |  19,668.92 ns |  3,857.767 ns |   211.457 ns |  1.00 |    0.00 |  28,208 B |         - |          NA |
+| 'Blake3 native'  | 262144   |  19,791.24 ns |  1,174.319 ns |    64.368 ns |  1.01 |    0.01 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 524288   |  40,545.65 ns |    257.025 ns |    14.088 ns |  1.00 |    0.00 |  28,208 B |         - |          NA |
+| 'Blake3 native'  | 524288   |  38,555.59 ns |    754.835 ns |    41.375 ns |  0.95 |    0.00 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 1000000  |  75,263.94 ns |  5,035.997 ns |   276.040 ns |  1.00 |    0.00 |  30,542 B |         - |          NA |
+| 'Blake3 native'  | 1000000  |  76,131.04 ns |  2,629.260 ns |   144.119 ns |  1.01 |    0.00 |     357 B |         - |          NA |
+|                  |          |               |               |              |       |         |           |           |             |
+| 'Blake3 default' | 10000000 | 747,931.71 ns | 46,109.583 ns | 2,527.422 ns |  1.00 |    0.00 |  36,873 B |         - |          NA |
+| 'Blake3 native'  | 10000000 | 761,660.58 ns | 40,719.721 ns | 2,231.985 ns |  1.02 |    0.00 |     357 B |         - |          NA |
+
+### Apple M4 Pro (ARM64)
+
+| Method           | N        | Mean            | Error          | StdDev       | Ratio | Allocated | Alloc Ratio |
+|----------------- |--------- |----------------:|---------------:|-------------:|------:|----------:|------------:|
+| 'Blake3 default' | 4        |        46.66 ns |       0.052 ns |     0.003 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 4        |        57.23 ns |       1.143 ns |     0.063 ns |  1.23 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 100      |        90.11 ns |       1.794 ns |     0.098 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 100      |        99.53 ns |       1.705 ns |     0.093 ns |  1.10 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 1000     |       725.02 ns |      70.633 ns |     3.872 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 1000     |       741.97 ns |      26.814 ns |     1.470 ns |  1.02 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 10000    |     3,938.28 ns |     170.588 ns |     9.351 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 10000    |     4,496.41 ns |       9.949 ns |     0.545 ns |  1.14 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 65536    |    18,380.98 ns |     487.253 ns |    26.708 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 65536    |    25,257.06 ns |   2,866.212 ns |   157.107 ns |  1.37 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 100000   |    28,265.19 ns |     955.491 ns |    52.374 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 100000   |    38,931.18 ns |   1,049.853 ns |    57.546 ns |  1.38 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 131072   |    35,860.87 ns |     732.642 ns |    40.159 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 131072   |    50,147.36 ns |   3,778.446 ns |   207.109 ns |  1.40 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 262144   |    70,105.20 ns |   3,914.940 ns |   214.591 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 262144   |   100,087.70 ns |   8,141.887 ns |   446.284 ns |  1.43 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 524288   |   139,980.42 ns |   4,464.418 ns |   244.710 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 524288   |   200,358.35 ns |  12,079.786 ns |   662.134 ns |  1.43 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 1000000  |   266,765.16 ns |  12,492.631 ns |   684.763 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 1000000  |   381,711.95 ns |  29,581.201 ns | 1,621.445 ns |  1.43 |         - |          NA |
+|                  |          |                 |                |              |       |           |             |
+| 'Blake3 default' | 10000000 | 2,663,788.79 ns | 151,810.247 ns | 8,321.232 ns |  1.00 |         - |          NA |
+| 'Blake3 native'  | 10000000 | 3,804,564.56 ns |   6,814.314 ns |   373.516 ns |  1.43 |         - |          NA |
+
+## One-shot: other hash implementations
+
+This comparison includes [`Blake3.Managed`](https://www.nuget.org/packages/Blake3.Managed/) 1.2.1
+(shown as `Blake3 managed (ext)`), [Blake2Fast](https://github.com/saucecontrol/Blake2Fast)
+(BLAKE2b) and `System.Security.Cryptography.SHA256`.
 
 `Blake3.Managed` is an independently maintained package, not a previous or alternate package name
 for this repository's managed implementation. Its one-shot `Hasher.Hash` API may use internal
 parallelism for large inputs, so those large-input results are not a serial-to-serial comparison.
 
-> **Highlights**
->
-> - The fully managed `Blake3` package matches or exceeds the native Rust implementation without
->   shipping or loading a native library.
-> - On x64 (AMD Ryzen 9 9950X, AVX-512), serial `Blake3` **matches or beats `Blake3.Native`** from
->   4 bytes through 1 MB (**1.00× to 1.34× faster**, ~13.0–13.5 GB/s on 64 KiB–1 MB) and is within
->   **0.9%** of native at 10 MB (`785.7 µs` vs `778.9 µs`).
-> - On ARM64 (Apple M4 Pro, NEON), serial `Blake3` **beats `Blake3.Native` at every measured size**
->   from 4 bytes through 10 MB, ranging from **1.03× to 1.23× faster** on 4 B–10 KB and
->   **1.46× to 1.51× faster** on 64 KiB–10 MB (~3.96 GB/s via 8-way interleaved NEON).
-> - Explicit parallel hashing (`Hasher.UpdateWithJoin`) delivers substantial multi-core scaling and
->   outperforms `Blake3.Native` parallel in these runs: at 10 MB, managed `UpdateWithJoin` reaches
->   `81.9 µs` (~122 GB/s, **9.6× faster** than serial `Blake3` and **2.14× faster** than native
->   parallel) on x64, and `323.7 µs` (~30.9 GB/s, **7.8× faster** than serial `Blake3` and
->   **1.84× faster** than native parallel) on ARM64.
-> - The serial `Blake3` and `Blake3.Native` measurements complete without managed allocations.
->
-> Benchmark results depend on the CPU, available cores, runtime, and input shape. In particular,
-> parallel crossover points can vary and should be measured with representative application data.
-
-The tables are BenchmarkDotNet `ShortRun` results (three warmup and three measurement iterations),
-so small differences should be treated as indicative rather than absolute.
-
-## Serial: `Blake3` vs `Blake3.Native` (`Hasher.Hash`)
-
 ### AMD Ryzen 9 9950X (x64)
 
-```
-BenchmarkDotNet v0.16.0-preview.2, Windows 11 (10.0.26300.10251)
-AMD Ryzen 9 9950X 4.29GHz, 1 CPU, 32 logical and 16 physical cores
-.NET SDK 11.0.101
-  [Host]   : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
-  ShortRun : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
-
-Job=ShortRun  IterationCount=3  LaunchCount=1 WarmupCount=3
-```
-
-| Method           | N        | Mean          | Error          | StdDev        | Ratio | RatioSD | Code Size | Allocated | Alloc Ratio |
-|----------------- |--------- |--------------:|---------------:|--------------:|------:|--------:|----------:|----------:|------------:|
-| 'Blake3 default' | 4        |      71.28 ns |      32.927 ns |      1.805 ns |  1.00 |    0.00 |   2,267 B |         - |          NA |
-| 'Blake3 native'  | 4        |      77.31 ns |       9.924 ns |      0.544 ns |  1.08 |    0.02 |     376 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 100      |     108.26 ns |       0.467 ns |      0.026 ns |  1.00 |    0.00 |   2,245 B |         - |          NA |
-| 'Blake3 native'  | 100      |     139.08 ns |       5.220 ns |      0.286 ns |  1.28 |    0.00 |     376 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 1000     |     953.37 ns |     139.008 ns |      7.620 ns |  1.00 |    0.00 |   2,252 B |         - |          NA |
-| 'Blake3 native'  | 1000     |   1,014.80 ns |     316.857 ns |     17.368 ns |  1.06 |    0.02 |     376 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 10000    |   2,339.31 ns |     109.795 ns |      6.018 ns |  1.00 |    0.00 |  24,560 B |         - |          NA |
-| 'Blake3 native'  | 10000    |   3,125.66 ns |     530.488 ns |     29.078 ns |  1.34 |    0.01 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 65536    |   4,987.95 ns |     172.950 ns |      9.480 ns |  1.00 |    0.00 |  28,595 B |         - |          NA |
-| 'Blake3 native'  | 65536    |   4,990.96 ns |      90.334 ns |      4.952 ns |  1.00 |    0.00 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 100000   |   9,118.91 ns |     738.902 ns |     40.502 ns |  1.00 |    0.00 |  31,042 B |         - |          NA |
-| 'Blake3 native'  | 100000   |   9,329.51 ns |   1,204.755 ns |     66.037 ns |  1.02 |    0.01 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 131072   |   9,787.15 ns |   1,140.658 ns |     62.523 ns |  1.00 |    0.00 |  28,595 B |         - |          NA |
-| 'Blake3 native'  | 131072   |   9,842.86 ns |   1,207.688 ns |     66.197 ns |  1.01 |    0.01 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 262144   |  19,724.19 ns |     341.390 ns |     18.713 ns |  1.00 |    0.00 |  28,595 B |         - |          NA |
-| 'Blake3 native'  | 262144   |  19,764.63 ns |     443.110 ns |     24.288 ns |  1.00 |    0.00 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 524288   |  38,745.98 ns |   1,448.417 ns |     79.393 ns |  1.00 |    0.00 |  28,595 B |         - |          NA |
-| 'Blake3 native'  | 524288   |  38,957.40 ns |   5,451.071 ns |    298.792 ns |  1.01 |    0.01 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 1000000  |  76,694.58 ns |  23,020.396 ns |  1,261.826 ns |  1.00 |    0.00 |  30,746 B |         - |          NA |
-| 'Blake3 native'  | 1000000  |  78,131.00 ns |   4,989.662 ns |    273.500 ns |  1.02 |    0.01 |     375 B |         - |          NA |
-|                  |          |               |                |               |       |         |           |           |             |
-| 'Blake3 default' | 10000000 | 785,744.76 ns | 509,080.221 ns | 27,904.405 ns |  1.00 |    0.00 |  37,101 B |         - |          NA |
-| 'Blake3 native'  | 10000000 | 778,895.38 ns | 384,246.116 ns | 21,061.826 ns |  0.99 |    0.04 |     375 B |         - |          NA |
+| Method                 | N        | Mean            | Error          | StdDev        | Ratio | RatioSD | Gen0   | Code Size | Allocated | Alloc Ratio |
+|----------------------- |--------- |----------------:|---------------:|--------------:|------:|--------:|-------:|----------:|----------:|------------:|
+| 'Blake3 default'       | 4        |        69.24 ns |       9.005 ns |      0.494 ns |  1.00 |    0.00 |      - |   2,261 B |         - |          NA |
+| 'Blake3 managed (ext)' | 4        |        88.19 ns |       2.995 ns |      0.164 ns |  1.27 |    0.01 |      - |   3,741 B |         - |          NA |
+| Blake2Fast             | 4        |       138.20 ns |       5.239 ns |      0.287 ns |  2.00 |    0.01 | 0.0052 |   5,638 B |      88 B |          NA |
+| SHA256                 | 4        |       106.37 ns |       7.783 ns |      0.427 ns |  1.54 |    0.01 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 100      |       108.52 ns |       4.481 ns |      0.246 ns |  1.00 |    0.00 |      - |   2,239 B |         - |          NA |
+| 'Blake3 managed (ext)' | 100      |       153.53 ns |      16.155 ns |      0.886 ns |  1.41 |    0.01 |      - |   3,990 B |         - |          NA |
+| Blake2Fast             | 100      |       136.70 ns |      19.440 ns |      1.066 ns |  1.26 |    0.01 | 0.0052 |   5,632 B |      88 B |          NA |
+| SHA256                 | 100      |       128.83 ns |       9.461 ns |      0.519 ns |  1.19 |    0.00 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 1000     |       945.13 ns |      44.777 ns |      2.454 ns |  1.00 |    0.00 |      - |   2,246 B |         - |          NA |
+| 'Blake3 managed (ext)' | 1000     |     1,058.63 ns |     113.973 ns |      6.247 ns |  1.12 |    0.01 |      - |   3,990 B |         - |          NA |
+| Blake2Fast             | 1000     |       957.43 ns |     110.872 ns |      6.077 ns |  1.01 |    0.01 | 0.0048 |   5,732 B |      88 B |          NA |
+| SHA256                 | 1000     |       447.47 ns |      45.619 ns |      2.501 ns |  0.47 |    0.00 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 10000    |     2,332.41 ns |      53.829 ns |      2.951 ns |  1.00 |    0.00 |      - |  24,392 B |         - |          NA |
+| 'Blake3 managed (ext)' | 10000    |     3,699.98 ns |     134.438 ns |      7.369 ns |  1.59 |    0.00 |      - |  18,500 B |      56 B |          NA |
+| Blake2Fast             | 10000    |     9,294.00 ns |      71.027 ns |      3.893 ns |  3.98 |    0.00 |      - |   5,736 B |      88 B |          NA |
+| SHA256                 | 10000    |     3,677.20 ns |     245.551 ns |     13.459 ns |  1.58 |    0.01 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 65536    |     4,971.93 ns |      16.370 ns |      0.897 ns |  1.00 |    0.00 |      - |  28,208 B |         - |          NA |
+| 'Blake3 managed (ext)' | 65536    |    14,505.35 ns |     288.777 ns |     15.829 ns |  2.92 |    0.00 |      - |  18,466 B |      56 B |          NA |
+| Blake2Fast             | 65536    |    60,198.54 ns |   4,788.848 ns |    262.493 ns | 12.11 |    0.05 |      - |   6,002 B |      88 B |          NA |
+| SHA256                 | 65536    |    23,589.80 ns |     874.071 ns |     47.911 ns |  4.74 |    0.01 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 100000   |     8,994.93 ns |     230.312 ns |     12.624 ns |  1.00 |    0.00 |      - |  30,622 B |         - |          NA |
+| 'Blake3 managed (ext)' | 100000   |    18,047.04 ns |     941.816 ns |     51.624 ns |  2.01 |    0.01 | 0.1221 |  32,057 B |    2403 B |          NA |
+| Blake2Fast             | 100000   |    91,557.49 ns |   4,904.952 ns |    268.857 ns | 10.18 |    0.03 |      - |   5,464 B |      88 B |          NA |
+| SHA256                 | 100000   |    35,875.17 ns |     837.308 ns |     45.896 ns |  3.99 |    0.01 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 131072   |     9,784.74 ns |     777.737 ns |     42.630 ns |  1.00 |    0.00 |      - |  28,208 B |         - |          NA |
+| 'Blake3 managed (ext)' | 131072   |    19,504.58 ns |     683.084 ns |     37.442 ns |  1.99 |    0.01 | 0.1526 |  31,788 B |    2750 B |          NA |
+| Blake2Fast             | 131072   |   120,115.13 ns |  17,413.505 ns |    954.493 ns | 12.28 |    0.10 |      - |   6,002 B |      88 B |          NA |
+| SHA256                 | 131072   |    46,954.44 ns |     186.079 ns |     10.200 ns |  4.80 |    0.02 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 262144   |    19,297.16 ns |     835.921 ns |     45.820 ns |  1.00 |    0.00 |      - |  28,208 B |         - |          NA |
+| 'Blake3 managed (ext)' | 262144   |    21,847.95 ns |     729.951 ns |     40.011 ns |  1.13 |    0.00 | 0.1831 |  31,842 B |    3204 B |          NA |
+| Blake2Fast             | 262144   |   240,129.17 ns |   2,046.989 ns |    112.202 ns | 12.44 |    0.03 |      - |   6,005 B |      88 B |          NA |
+| SHA256                 | 262144   |    94,485.64 ns |   1,818.584 ns |     99.683 ns |  4.90 |    0.01 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 524288   |    38,359.76 ns |     816.230 ns |     44.740 ns |  1.00 |    0.00 |      - |  28,208 B |         - |          NA |
+| 'Blake3 managed (ext)' | 524288   |    25,409.43 ns |  11,968.842 ns |    656.053 ns |  0.66 |    0.01 | 0.2441 |  31,136 B |    4060 B |          NA |
+| Blake2Fast             | 524288   |   479,384.88 ns |   2,051.233 ns |    112.435 ns | 12.50 |    0.01 |      - |   5,998 B |      88 B |          NA |
+| SHA256                 | 524288   |   188,515.22 ns |  28,292.543 ns |  1,550.810 ns |  4.91 |    0.04 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 1000000  |    74,440.41 ns |   4,037.205 ns |    221.293 ns |  1.00 |    0.00 |      - |  30,542 B |         - |          NA |
+| 'Blake3 managed (ext)' | 1000000  |    29,099.61 ns |   2,346.813 ns |    128.637 ns |  0.39 |    0.00 | 0.3052 |  31,234 B |    5068 B |          NA |
+| Blake2Fast             | 1000000  |   916,862.73 ns |   6,282.672 ns |    344.374 ns | 12.32 |    0.03 |      - |   5,726 B |      88 B |          NA |
+| SHA256                 | 1000000  |   359,774.19 ns |  31,339.468 ns |  1,717.822 ns |  4.83 |    0.02 |      - |     342 B |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |           |             |
+| 'Blake3 default'       | 10000000 |   750,378.06 ns |  49,143.029 ns |  2,693.695 ns |  1.00 |    0.00 |      - |  36,878 B |         - |          NA |
+| 'Blake3 managed (ext)' | 10000000 |   177,977.43 ns |  75,776.561 ns |  4,153.569 ns |  0.24 |    0.00 | 0.2441 |  39,239 B |    7340 B |          NA |
+| Blake2Fast             | 10000000 | 9,330,076.56 ns | 534,932.082 ns | 29,321.433 ns | 12.43 |    0.05 |      - |   5,998 B |      88 B |          NA |
+| SHA256                 | 10000000 | 3,578,252.73 ns |  31,423.009 ns |  1,722.401 ns |  4.77 |    0.01 |      - |     342 B |         - |          NA |
 
 ### Apple M4 Pro (ARM64)
 
-```
-BenchmarkDotNet v0.16.0-preview.2, macOS 27.2.1 (26B131) [Darwin 27.2.0]
-Apple M4 Pro, 1 CPU, 14 logical and 14 physical cores
-.NET SDK 11.0.100
-  [Host]   : .NET 11.0.0 (11.0.0, 11.0.26.53018), Arm64 RyuJIT armv8.0-a
-  ShortRun : .NET 11.0.0 (11.0.0, 11.0.26.53018), Arm64 RyuJIT armv8.0-a
-
-Job=ShortRun  IterationCount=3  LaunchCount=1 WarmupCount=3
-```
-
-| Method           | N        | Mean            | Error         | StdDev       | Ratio | Allocated | Alloc Ratio |
-|----------------- |--------- |----------------:|--------------:|-------------:|------:|----------:|------------:|
-| 'Blake3 default' | 4        |        41.95 ns |      0.406 ns |     0.022 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 4        |        51.62 ns |      0.125 ns |     0.007 ns |  1.23 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 100      |        82.67 ns |      2.145 ns |     0.118 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 100      |        92.18 ns |      0.581 ns |     0.032 ns |  1.11 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 1000     |       677.09 ns |    149.152 ns |     8.176 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 1000     |       699.56 ns |     49.495 ns |     2.713 ns |  1.03 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 10000    |     3,753.94 ns |      9.363 ns |     0.513 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 10000    |     4,494.94 ns |     60.607 ns |     3.322 ns |  1.20 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 65536    |    17,135.80 ns |     69.923 ns |     3.833 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 65536    |    24,990.99 ns |    173.329 ns |     9.501 ns |  1.46 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 100000   |    26,586.25 ns |    188.434 ns |    10.329 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 100000   |    38,760.41 ns |     95.935 ns |     5.259 ns |  1.46 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 131072   |    33,519.98 ns |    274.059 ns |    15.022 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 131072   |    49,922.09 ns |    322.257 ns |    17.664 ns |  1.49 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 262144   |    66,022.36 ns |  4,129.670 ns |   226.361 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 262144   |    99,894.36 ns |  1,083.734 ns |    59.403 ns |  1.51 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 524288   |   131,968.37 ns |  6,951.715 ns |   381.047 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 524288   |   199,669.58 ns |    368.131 ns |    20.179 ns |  1.51 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 1000000  |   252,728.64 ns |  4,046.208 ns |   221.786 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 1000000  |   381,164.90 ns |  2,894.806 ns |   158.674 ns |  1.51 |         - |          NA |
-|                  |          |                 |               |              |       |           |             |
-| 'Blake3 default' | 10000000 | 2,523,484.70 ns | 43,236.037 ns | 2,369.913 ns |  1.00 |         - |          NA |
-| 'Blake3 native'  | 10000000 | 3,807,741.70 ns |  5,198.013 ns |   284.921 ns |  1.51 |         - |          NA |
-
-
-## One-shot: other hash implementations (AMD Ryzen 9 9950X, x64)
-
-
-```
-BenchmarkDotNet v0.15.8, Windows 11 (10.0.26200.8655/25H2/2025Update/HudsonValley2)
-AMD Ryzen 9 9950X 4.30GHz, 1 CPU, 32 logical and 16 physical cores
-.NET SDK 10.0.302
-  [Host]   : .NET 10.0.10 (10.0.10, 10.0.1026.32716), X64 RyuJIT x86-64-v4
-  ShortRun : .NET 10.0.10 (10.0.10, 10.0.1026.32716), X64 RyuJIT x86-64-v4
-
-Job=ShortRun  IterationCount=3  LaunchCount=1 WarmupCount=3
-```
-
-| Method                 | N        | Mean            | Error         | StdDev       | Ratio | RatioSD | Gen0   | Code Size | Allocated | Alloc Ratio |
-|----------------------- |--------- |----------------:|--------------:|-------------:|------:|--------:|-------:|----------:|----------:|------------:|
-| 'Blake3 default'       | 4        |        82.42 ns |     11.776 ns |     0.645 ns |  1.00 |    0.01 |      - |   3,218 B |         - |          NA |
-| 'Blake3 managed (ext)' | 4        |        86.94 ns |      0.212 ns |     0.012 ns |  1.05 |    0.01 |      - |   3,745 B |         - |          NA |
-| Blake2Fast             | 4        |       133.42 ns |      0.486 ns |     0.027 ns |  1.62 |    0.01 | 0.0052 |   5,453 B |      88 B |          NA |
-| SHA256                 | 4        |       103.44 ns |      4.587 ns |     0.251 ns |  1.25 |    0.01 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 100      |       123.47 ns |      1.800 ns |     0.099 ns |  1.00 |    0.00 |      - |   3,211 B |         - |          NA |
-| 'Blake3 managed (ext)' | 100      |       150.45 ns |      1.767 ns |     0.097 ns |  1.22 |    0.00 |      - |   3,992 B |         - |          NA |
-| Blake2Fast             | 100      |       134.52 ns |     10.890 ns |     0.597 ns |  1.09 |    0.00 | 0.0052 |   5,450 B |      88 B |          NA |
-| SHA256                 | 100      |       126.18 ns |      5.356 ns |     0.294 ns |  1.02 |    0.00 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 1000     |     1,115.35 ns |      3.225 ns |     0.177 ns |  1.00 |    0.00 |      - |   3,211 B |         - |          NA |
-| 'Blake3 managed (ext)' | 1000     |     1,053.13 ns |     15.556 ns |     0.853 ns |  0.94 |    0.00 |      - |   3,992 B |         - |          NA |
-| Blake2Fast             | 1000     |       949.12 ns |      4.116 ns |     0.226 ns |  0.85 |    0.00 | 0.0048 |   5,546 B |      88 B |          NA |
-| SHA256                 | 1000     |       444.94 ns |      8.808 ns |     0.483 ns |  0.40 |    0.00 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 10000    |     3,606.93 ns |     20.725 ns |     1.136 ns |  1.00 |    0.00 |      - |   7,354 B |         - |          NA |
-| 'Blake3 managed (ext)' | 10000    |     3,834.32 ns |     66.911 ns |     3.668 ns |  1.06 |    0.00 |      - |  18,213 B |      56 B |          NA |
-| Blake2Fast             | 10000    |     9,242.27 ns |    247.965 ns |    13.592 ns |  2.56 |    0.00 |      - |   5,549 B |      88 B |          NA |
-| SHA256                 | 10000    |     3,673.16 ns |    141.781 ns |     7.771 ns |  1.02 |    0.00 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 65536    |     6,025.40 ns |    267.785 ns |    14.678 ns |  1.00 |    0.00 |      - |   8,169 B |         - |          NA |
-| 'Blake3 managed (ext)' | 65536    |    14,552.86 ns |    262.955 ns |    14.413 ns |  2.42 |    0.01 |      - |  18,114 B |      56 B |          NA |
-| Blake2Fast             | 65536    |    59,733.70 ns |     80.460 ns |     4.410 ns |  9.91 |    0.02 |      - |   5,827 B |      88 B |          NA |
-| SHA256                 | 65536    |    23,581.89 ns |    748.634 ns |    41.035 ns |  3.91 |    0.01 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 100000   |    10,907.97 ns |    582.644 ns |    31.937 ns |  1.00 |    0.00 |      - |   8,456 B |         - |          NA |
-| 'Blake3 managed (ext)' | 100000   |    14,958.62 ns |    235.925 ns |    12.932 ns |  1.37 |    0.00 | 0.1221 |  30,276 B |    2231 B |          NA |
-| Blake2Fast             | 100000   |    91,314.10 ns |  3,061.176 ns |   167.793 ns |  8.37 |    0.03 |      - |   5,549 B |      88 B |          NA |
-| SHA256                 | 100000   |    35,867.08 ns |  1,181.185 ns |    64.745 ns |  3.29 |    0.01 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 131072   |    11,538.65 ns |     34.346 ns |     1.883 ns |  1.00 |    0.00 |      - |   8,155 B |         - |          NA |
-| 'Blake3 managed (ext)' | 131072   |    17,473.52 ns |    625.486 ns |    34.285 ns |  1.51 |    0.00 | 0.1221 |  30,044 B |    2508 B |          NA |
-| Blake2Fast             | 131072   |   119,413.87 ns |    413.862 ns |    22.685 ns | 10.35 |    0.00 |      - |   5,827 B |      88 B |          NA |
-| SHA256                 | 131072   |    46,945.24 ns |    559.570 ns |    30.672 ns |  4.07 |    0.00 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 262144   |    23,386.06 ns |    544.747 ns |    29.859 ns |  1.00 |    0.00 |      - |   8,155 B |         - |          NA |
-| 'Blake3 managed (ext)' | 262144   |    18,825.93 ns |    745.672 ns |    40.873 ns |  0.81 |    0.00 | 0.1526 |  30,020 B |    2858 B |          NA |
-| Blake2Fast             | 262144   |   239,922.34 ns |  2,700.268 ns |   148.011 ns | 10.26 |    0.01 |      - |   5,826 B |      88 B |          NA |
-| SHA256                 | 262144   |    93,802.67 ns |    257.119 ns |    14.094 ns |  4.01 |    0.00 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 524288   |    46,882.88 ns |  3,506.974 ns |   192.229 ns |  1.00 |    0.01 |      - |   8,155 B |         - |          NA |
-| 'Blake3 managed (ext)' | 524288   |    27,097.21 ns |    941.849 ns |    51.626 ns |  0.58 |    0.00 | 0.2136 |  30,033 B |    3699 B |          NA |
-| Blake2Fast             | 524288   |   480,848.50 ns | 48,825.934 ns | 2,676.314 ns | 10.26 |    0.06 |      - |   5,823 B |      88 B |          NA |
-| SHA256                 | 524288   |   190,418.43 ns | 44,029.824 ns | 2,413.423 ns |  4.06 |    0.05 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 1000000  |    91,670.84 ns | 31,592.943 ns | 1,731.716 ns |  1.00 |    0.02 |      - |   8,485 B |         - |          NA |
-| 'Blake3 managed (ext)' | 1000000  |    35,480.01 ns | 64,008.083 ns | 3,508.499 ns |  0.39 |    0.03 | 0.2441 |  29,502 B |    4253 B |          NA |
-| Blake2Fast             | 1000000  |   913,685.16 ns | 30,384.972 ns | 1,665.503 ns |  9.97 |    0.16 |      - |   5,539 B |      88 B |          NA |
-| SHA256                 | 1000000  |   358,664.79 ns | 10,127.695 ns |   555.133 ns |  3.91 |    0.06 |      - |     342 B |         - |          NA |
-|                        |          |                 |               |              |       |         |        |           |           |             |
-| 'Blake3 default'       | 10000000 |   925,091.31 ns | 71,865.863 ns | 3,939.210 ns |  1.00 |    0.01 |      - |   8,441 B |         - |          NA |
-| 'Blake3 managed (ext)' | 10000000 |   221,220.17 ns |  6,563.852 ns |   359.787 ns |  0.24 |    0.00 | 0.2441 |  37,399 B |    7923 B |          NA |
-| Blake2Fast             | 10000000 | 9,159,290.62 ns | 32,710.881 ns | 1,792.994 ns |  9.90 |    0.04 |      - |   5,823 B |      88 B |          NA |
-| SHA256                 | 10000000 | 3,576,552.21 ns | 10,767.420 ns |   590.199 ns |  3.87 |    0.01 |      - |     342 B |         - |          NA |
-
+| Method                 | N        | Mean            | Error          | StdDev        | Ratio | RatioSD | Gen0   | Allocated | Alloc Ratio |
+|----------------------- |--------- |----------------:|---------------:|--------------:|------:|--------:|-------:|----------:|------------:|
+| 'Blake3 default'       | 4        |        43.98 ns |       1.111 ns |      0.061 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 4        |        64.90 ns |       1.318 ns |      0.072 ns |  1.48 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 4        |        88.96 ns |       1.281 ns |      0.070 ns |  2.02 |    0.00 | 0.0105 |      88 B |          NA |
+| SHA256                 | 4        |       538.09 ns |      44.366 ns |      2.432 ns | 12.23 |    0.05 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 100      |        85.91 ns |       4.041 ns |      0.221 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 100      |       121.24 ns |       0.639 ns |      0.035 ns |  1.41 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 100      |        89.37 ns |       2.170 ns |      0.119 ns |  1.04 |    0.00 | 0.0105 |      88 B |          NA |
+| SHA256                 | 100      |       519.76 ns |      21.075 ns |      1.155 ns |  6.05 |    0.02 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 1000     |       702.22 ns |      11.993 ns |      0.657 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 1000     |       928.07 ns |      27.741 ns |      1.521 ns |  1.32 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 1000     |       625.15 ns |      80.008 ns |      4.385 ns |  0.89 |    0.01 | 0.0105 |      88 B |          NA |
+| SHA256                 | 1000     |       742.42 ns |      62.534 ns |      3.428 ns |  1.06 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 10000    |     3,868.54 ns |      88.879 ns |      4.872 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 10000    |     5,783.61 ns |      83.422 ns |      4.573 ns |  1.50 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 10000    |     6,153.18 ns |     666.395 ns |     36.527 ns |  1.59 |    0.01 | 0.0076 |      88 B |          NA |
+| SHA256                 | 10000    |     3,376.06 ns |      86.760 ns |      4.756 ns |  0.87 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 65536    |    18,241.75 ns |     272.665 ns |     14.946 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 65536    |    32,824.63 ns |   1,143.462 ns |     62.677 ns |  1.80 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 65536    |    39,489.74 ns |     164.874 ns |      9.037 ns |  2.16 |    0.00 |      - |      88 B |          NA |
+| SHA256                 | 65536    |    19,389.56 ns |      70.641 ns |      3.872 ns |  1.06 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 100000   |    28,128.89 ns |     414.690 ns |     22.731 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 100000   |    49,437.77 ns |   2,956.206 ns |    162.040 ns |  1.76 |    0.01 |      - |         - |          NA |
+| Blake2Fast             | 100000   |    60,608.83 ns |   6,270.526 ns |    343.709 ns |  2.15 |    0.01 |      - |      88 B |          NA |
+| SHA256                 | 100000   |    29,257.13 ns |     102.467 ns |      5.617 ns |  1.04 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 131072   |    35,716.65 ns |     818.535 ns |     44.867 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 131072   |    64,719.57 ns |   2,640.328 ns |    144.725 ns |  1.81 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 131072   |    79,289.40 ns |     457.326 ns |     25.068 ns |  2.22 |    0.00 |      - |      88 B |          NA |
+| SHA256                 | 131072   |    38,318.24 ns |     307.907 ns |     16.877 ns |  1.07 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 262144   |    70,438.67 ns |   2,421.896 ns |    132.752 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 262144   |   128,774.43 ns |     652.806 ns |     35.782 ns |  1.83 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 262144   |   158,837.22 ns |   2,605.839 ns |    142.835 ns |  2.25 |    0.00 |      - |      88 B |          NA |
+| SHA256                 | 262144   |    76,088.72 ns |     902.462 ns |     49.467 ns |  1.08 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 524288   |   140,454.44 ns |   6,167.211 ns |    338.046 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 524288   |   257,294.67 ns |  10,181.353 ns |    558.074 ns |  1.83 |    0.01 |      - |         - |          NA |
+| Blake2Fast             | 524288   |   317,957.44 ns |   6,618.414 ns |    362.778 ns |  2.26 |    0.01 |      - |      88 B |          NA |
+| SHA256                 | 524288   |   151,618.81 ns |   3,678.609 ns |    201.637 ns |  1.08 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 1000000  |   268,547.31 ns |   6,996.650 ns |    383.510 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 1000000  |   490,703.10 ns |  17,505.940 ns |    959.560 ns |  1.83 |    0.00 |      - |         - |          NA |
+| Blake2Fast             | 1000000  |   605,965.40 ns |   9,937.302 ns |    544.697 ns |  2.26 |    0.00 |      - |      88 B |          NA |
+| SHA256                 | 1000000  |   288,391.09 ns |   1,462.371 ns |     80.158 ns |  1.07 |    0.00 |      - |         - |          NA |
+|                        |          |                 |                |               |       |         |        |           |             |
+| 'Blake3 default'       | 10000000 | 2,682,077.80 ns | 104,759.635 ns |  5,742.229 ns |  1.00 |    0.00 |      - |         - |          NA |
+| 'Blake3 managed (ext)' | 10000000 | 4,901,919.27 ns | 314,837.629 ns | 17,257.313 ns |  1.83 |    0.01 |      - |         - |          NA |
+| Blake2Fast             | 10000000 | 6,077,183.16 ns | 168,013.601 ns |  9,209.392 ns |  2.27 |    0.01 |      - |      88 B |          NA |
+| SHA256                 | 10000000 | 2,878,799.53 ns |   8,198.501 ns |    449.388 ns |  1.07 |    0.00 |      - |         - |          NA |
 
 ## Explicit parallel hashing (`Hasher.UpdateWithJoin`)
 
+Both implementations create, update, finalize and dispose one hasher per operation.
+The input size at which parallel hashing pays off depends on the CPU and available cores.
+
 ### AMD Ryzen 9 9950X (x64)
-
-```
-BenchmarkDotNet v0.16.0-preview.2, Windows 11 (10.0.26300.10251)
-AMD Ryzen 9 9950X 4.29GHz, 1 CPU, 32 logical and 16 physical cores
-.NET SDK 11.0.101
-  [Host]   : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
-  ShortRun : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
-
-Job=ShortRun  IterationCount=3  LaunchCount=1 WarmupCount=3
-```
 
 | Method                   | N        | Mean      | Error      | StdDev    | Ratio | RatioSD | Gen0   | Code Size | Allocated | Alloc Ratio |
 |------------------------- |--------- |----------:|-----------:|----------:|------:|--------:|-------:|----------:|----------:|------------:|
-| 'Blake3 parallel'        | 524288   |  16.39 us |   9.131 us |  0.500 us |  1.00 |    0.00 | 0.1526 |  74,092 B |    2879 B |        1.00 |
-| 'Blake3 native parallel' | 524288   |  28.56 us |  61.743 us |  3.384 us |  1.74 |    0.18 |      - |     451 B |         - |        0.00 |
+| 'Blake3 parallel'        | 524288   |  15.70 μs |   3.538 μs |  0.194 μs |  1.00 |    0.00 | 0.1526 |  73,187 B |    2879 B |        1.00 |
+| 'Blake3 native parallel' | 524288   |  19.04 μs |  17.508 μs |  0.960 μs |  1.21 |    0.05 |      - |     427 B |         - |        0.00 |
 |                          |          |           |            |           |       |         |        |           |           |             |
-| 'Blake3 parallel'        | 1000000  |  18.81 us |   8.582 us |  0.470 us |  1.00 |    0.00 | 0.2747 |  59,868 B |    4587 B |        1.00 |
-| 'Blake3 native parallel' | 1000000  | 209.34 us | 346.163 us | 18.974 us | 11.13 |    0.91 |      - |     451 B |         - |        0.00 |
+| 'Blake3 parallel'        | 1000000  |  19.09 μs |   8.739 μs |  0.479 μs |  1.00 |    0.00 | 0.2747 |  58,887 B |    4591 B |        1.00 |
+| 'Blake3 native parallel' | 1000000  | 253.02 μs | 496.984 μs | 27.241 μs | 13.26 |    1.27 |      - |     427 B |         - |        0.00 |
 |                          |          |           |            |           |       |         |        |           |           |             |
-| 'Blake3 parallel'        | 10000000 |  81.86 us | 115.587 us |  6.336 us |  1.00 |    0.00 | 0.3662 |  72,630 B |    7989 B |        1.00 |
-| 'Blake3 native parallel' | 10000000 | 174.80 us | 511.728 us | 28.050 us |  2.14 |    0.33 |      - |     451 B |         - |        0.00 |
+| 'Blake3 parallel'        | 10000000 |  77.12 μs |  22.909 μs |  1.256 μs |  1.00 |    0.00 | 0.3662 |  61,702 B |    7918 B |        1.00 |
+| 'Blake3 native parallel' | 10000000 | 131.05 μs | 127.713 μs |  7.000 μs |  1.70 |    0.08 |      - |     427 B |         - |        0.00 |
 
 ### Apple M4 Pro (ARM64)
 
-```
-BenchmarkDotNet v0.16.0-preview.2, macOS 27.2.1 (26B131) [Darwin 27.2.0]
-Apple M4 Pro, 1 CPU, 14 logical and 14 physical cores
-.NET SDK 11.0.100
-  [Host]   : .NET 11.0.0 (11.0.0, 11.0.26.53018), Arm64 RyuJIT armv8.0-a
-  ShortRun : .NET 11.0.0 (11.0.0, 11.0.26.53018), Arm64 RyuJIT armv8.0-a
-
-Job=ShortRun  IterationCount=3  LaunchCount=1 WarmupCount=3
-```
-
 | Method                   | N        | Mean      | Error     | StdDev   | Ratio | RatioSD | Gen0   | Allocated | Alloc Ratio |
 |------------------------- |--------- |----------:|----------:|---------:|------:|--------:|-------:|----------:|------------:|
-| 'Blake3 parallel'        | 524288   |  37.65 us |  0.441 us | 0.024 us |  1.00 |    0.00 | 0.3662 |    3071 B |        1.00 |
-| 'Blake3 native parallel' | 524288   |  70.22 us |  2.319 us | 0.127 us |  1.86 |    0.00 |      - |         - |        0.00 |
+| 'Blake3 parallel'        | 524288   |  37.85 μs |  0.262 μs | 0.014 μs |  1.00 |    0.00 | 0.3662 |    3068 B |        1.00 |
+| 'Blake3 native parallel' | 524288   |  78.43 μs |  2.631 μs | 0.144 μs |  2.07 |    0.00 |      - |         - |        0.00 |
 |                          |          |           |           |          |       |         |        |           |             |
-| 'Blake3 parallel'        | 1000000  |  57.24 us |  1.024 us | 0.056 us |  1.00 |    0.00 | 0.5493 |    4552 B |        1.00 |
-| 'Blake3 native parallel' | 1000000  | 248.56 us | 23.010 us | 1.261 us |  4.34 |    0.02 |      - |         - |        0.00 |
+| 'Blake3 parallel'        | 1000000  |  60.00 μs |  7.017 μs | 0.385 μs |  1.00 |    0.00 | 0.4883 |    4488 B |        1.00 |
+| 'Blake3 native parallel' | 1000000  | 259.33 μs | 39.917 μs | 2.188 μs |  4.32 |    0.04 |      - |         - |        0.00 |
 |                          |          |           |           |          |       |         |        |           |             |
-| 'Blake3 parallel'        | 10000000 | 323.70 us |  8.949 us | 0.491 us |  1.00 |    0.00 | 0.4883 |    4589 B |        1.00 |
-| 'Blake3 native parallel' | 10000000 | 595.80 us | 37.138 us | 2.036 us |  1.84 |    0.01 |      - |         - |        0.00 |
-
+| 'Blake3 parallel'        | 10000000 | 318.33 μs | 10.622 μs | 0.582 μs |  1.00 |    0.00 | 0.4883 |    4622 B |        1.00 |
+| 'Blake3 native parallel' | 10000000 | 635.94 μs | 21.834 μs | 1.197 μs |  2.00 |    0.00 |      - |         - |        0.00 |
