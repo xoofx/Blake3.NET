@@ -96,7 +96,16 @@ var hashAtPosition = new byte[1024];
 hasher.Finalize(4242, hashAtPosition);
 ```
 
-Or hash a stream on the go with `Blake3Stream`:
+Hash a readable stream from its current position to EOF with `Hasher.Hash(stream)` or
+`Hasher.HashAsync(stream, cancellationToken)`. Both leave the stream open. Pass
+`ReadOnlySpan<byte>.Empty` explicitly when hashing an empty buffer rather than a stream.
+
+```c#
+await using var stream = File.OpenRead(path);
+var digest = await Hasher.HashAsync(stream, cancellationToken);
+```
+
+To hash data as you read or write it, wrap the stream in `Blake3Stream`:
 
 ```c#
 using var blake3Stream = new Blake3Stream(new MemoryStream());

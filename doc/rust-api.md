@@ -16,7 +16,7 @@ Both `Blake3` and `Blake3.Native` support the core hashing modes of the
 | `Hasher::new`, `Default` | `Hasher.New()`. Use the factory, not the parameterless constructor. |
 | `new_keyed`, `new_derive_key` | `NewKeyed` takes a 32-byte key. `NewDeriveKey` accepts a string or UTF-8 bytes. |
 | `update`, `update_rayon`, `reset` | `Update`, `UpdateWithJoin`, `Reset`. These return `void`, not a chainable hasher. |
-| `update_reader`, `std::io::Write` | Feed buffers to `Update`, or wrap a stream in `Blake3Stream` for unkeyed hashing. No direct reader method on `Hasher`. |
+| `update_reader`, `std::io::Write` | `Hasher.Hash(stream)` and `Hasher.HashAsync(stream, cancellationToken)` hash a stream from its current position. Use `Blake3Stream` for hashing while reading or writing, or feed buffers to an existing hasher with `Update`. |
 | `finalize` | `Finalize()` returns the default digest. Finalizing does not consume or reset the hasher. |
 | `finalize_xof`, `OutputReader::fill` | `Finalize(output)` starts at byte zero. `Finalize(offset, output)` reads at a specified byte offset. |
 | `OutputReader::position`, `set_position`, `Read`, `Seek` | No stateful output reader. Track the offset in the caller and keep the hasher unchanged between reads. |
