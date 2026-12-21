@@ -13,13 +13,13 @@ Blake3.NET provides two fast, SIMD-accelerated implementations of the
 > `Blake3` namespace and the same public API, so this package-reference change should not require source
 > changes.
 
-> The version of the native BLAKE3 implementation used by `Blake3.Native` is `1.8.2`.
+> `Blake3.Native` bundles [BLAKE3 1.8.9](https://github.com/BLAKE3-team/BLAKE3/releases/tag/1.8.9), built with Rust 1.100.1.
 
 ## Features
 
 - Compatible with .NET 8+, trimming, and NativeAOT.
 - `Span`-friendly API with either a fully managed or native implementation.
-- API similar to the [Blake3 Rust API](https://docs.rs/blake3/1.4.1/blake3/).
+- API similar to the [BLAKE3 Rust API](https://docs.rs/blake3/1.8.9/blake3/).
 - CPU SIMD Hardware accelerated with dynamic CPU feature detection.
   - Multiple [platforms](#platforms) supported.
 - Incremental update API via `Hasher`.

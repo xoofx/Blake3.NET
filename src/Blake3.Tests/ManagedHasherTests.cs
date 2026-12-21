@@ -95,8 +95,9 @@ public class ManagedHasherTests
         Assert.That(destination, Is.EqualTo(output[..Hash.Size]));
     }
 
-    [Test]
-    public void AllOfficialVectorsMatch()
+    [TestCase(false, TestName = "ManagedOfficialVectorsMatch")]
+    [TestCase(true, TestName = "NativeOfficialVectorsMatch")]
+    public void AllOfficialVectorsMatch(bool native)
     {
         using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "test_vectors.json")));
         var root = document.RootElement;
@@ -114,26 +115,34 @@ public class ManagedHasherTests
             var actualKeyedHash = new byte[expectedKeyedHash.Length];
             var actualDeriveKey = new byte[expectedDeriveKey.Length];
 
-            ManagedHasher.Hash(input, actualHash);
-            using (var keyedHasher = ManagedHasher.NewKeyed(key))
+            if (native)
             {
+                Hasher.Hash(input, actualHash);
+                using var keyedHasher = Hasher.NewKeyed(key);
                 keyedHasher.Update(input);
                 keyedHasher.Finalize(actualKeyedHash);
+                using var deriveHasher = Hasher.NewDeriveKey(context);
+                deriveHasher.Update(input);
+                deriveHasher.Finalize(actualDeriveKey);
             }
-
-            using (var deriveHasher = ManagedHasher.NewDeriveKey(context))
+            else
             {
+                ManagedHasher.Hash(input, actualHash);
+                using var keyedHasher = ManagedHasher.NewKeyed(key);
+                keyedHasher.Update(input);
+                keyedHasher.Finalize(actualKeyedHash);
+                using var deriveHasher = ManagedHasher.NewDeriveKey(context);
                 deriveHasher.Update(input);
                 deriveHasher.Finalize(actualDeriveKey);
             }
 
+            var digest = native ? Hasher.Hash(input).AsSpan().ToArray() : ManagedHasher.Hash(input).AsSpan().ToArray();
             Assert.Multiple(() =>
             {
                 Assert.That(actualHash, Is.EqualTo(expectedHash), $"regular input_len={inputLength}");
                 Assert.That(actualKeyedHash, Is.EqualTo(expectedKeyedHash), $"keyed input_len={inputLength}");
                 Assert.That(actualDeriveKey, Is.EqualTo(expectedDeriveKey), $"derive input_len={inputLength}");
-                Assert.That(ManagedHasher.Hash(input).AsSpan().SequenceEqual(expectedHash.AsSpan(0, Hash.Size)), Is.True,
-                    $"default output input_len={inputLength}");
+                Assert.That(digest, Is.EqualTo(expectedHash[..Hash.Size]), $"default output input_len={inputLength}");
             });
         }
     }
