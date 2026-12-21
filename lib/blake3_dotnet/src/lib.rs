@@ -9,7 +9,7 @@ pub extern "C" fn blake3_new() -> *mut blake3::Hasher {
 // Creates a new instance of Blake3 Hasher from keyed
 #[no_mangle]
 pub extern "C" fn blake3_new_keyed(ptr: *const u8) -> *mut blake3::Hasher {
-    let array = ptr as *const [u8; 32];
+    let array = ptr as *const [u8; blake3::KEY_LEN];
     return Box::into_raw(Box::new(blake3::Hasher::new_keyed(unsafe { &*array })));
 }
 
@@ -21,7 +21,19 @@ pub extern "C" fn blake3_new_derive_key(ptr: *const u8, size: libc::size_t) -> *
     return Box::into_raw(Box::new(blake3::Hasher::new_derive_key(&st)));
 }
 
-// Deletes an existing a new instance of Blake3 Hasher
+// Each clone is owned and freed independently by the caller.
+#[no_mangle]
+pub extern "C" fn blake3_clone(hasher: *const blake3::Hasher) -> *mut blake3::Hasher {
+    let source = unsafe { &*hasher };
+    Box::into_raw(Box::new(source.clone()))
+}
+
+#[no_mangle]
+pub extern "C" fn blake3_count(hasher: *const blake3::Hasher) -> u64 {
+    unsafe { (*hasher).count() }
+}
+
+// Deletes a Blake3 Hasher
 #[no_mangle]
 pub extern "C" fn blake3_delete(hasher: *mut blake3::Hasher) {
   unsafe { drop(Box::from_raw(hasher)); }
@@ -45,6 +57,32 @@ pub extern "C" fn blake3_hash(
 {
   let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, size as usize) };
   unsafe { *(ptr_out as *mut blake3::Hash) = blake3::hash(slice); }
+}
+
+#[no_mangle]
+pub extern "C" fn blake3_keyed_hash(
+    key: *const [u8; blake3::KEY_LEN],
+    input: *const u8,
+    size: libc::size_t,
+    output: *mut blake3::Hash,
+) {
+    let key = unsafe { &*key };
+    let input = unsafe { std::slice::from_raw_parts(input, size) };
+    unsafe { *output = blake3::keyed_hash(key, input); }
+}
+
+#[no_mangle]
+pub extern "C" fn blake3_derive_key(
+    context: *const u8,
+    context_size: libc::size_t,
+    material: *const u8,
+    material_size: libc::size_t,
+    output: *mut [u8; blake3::KEY_LEN],
+) {
+    let context = unsafe { std::slice::from_raw_parts(context, context_size) };
+    let material = unsafe { std::slice::from_raw_parts(material, material_size) };
+    let context = String::from_utf8_lossy(context);
+    unsafe { *output = blake3::derive_key(&context, material); }
 }
 
 // Updates Blake3 hash with data
