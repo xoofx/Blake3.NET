@@ -34,8 +34,8 @@ the underlying state. Use `Clone()` instead when the two copies need independent
 | `OUT_LEN`, `KEY_LEN` | `Hash.Size` and `Hasher.KeySize` (32 bytes each). `BLOCK_LEN` and `CHUNK_LEN` are not public. |
 | `Hash::as_bytes`, `as_slice` | `AsSpan()` exposes a writable span over the digest. |
 | `from_bytes`, `from_slice` | `Hash.FromBytes(bytes)` or `CopyFromBytes(bytes)` on an existing hash. Invalid lengths throw. |
-| `to_hex`, `Display` | `ToString()` returns lowercase hexadecimal. |
-| `from_hex`, `FromStr` | No dedicated parser. Use `Hash.FromBytes(Convert.FromHexString(text))`. |
+| `to_hex`, `Display` | `ToString()` returns lowercase hexadecimal. `TryFormat` writes directly into a character span. |
+| `from_hex`, `FromStr` | `Hash.Parse` and `Hash.TryParse` accept a string or character span containing 64 hexadecimal digits in either case. |
 | Hash equality | `Equals` and `==` compare two `Hash` values in fixed time. |
 
 Neither package exposes Rust's [low-level tree APIs](https://docs.rs/blake3/1.8.9/blake3/hazmat/)

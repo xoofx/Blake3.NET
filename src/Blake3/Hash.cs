@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+#nullable enable
+
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -16,13 +18,17 @@ namespace Blake3;
 /// <remarks>
 /// This hash is returned by <see cref="Hasher.Hash(System.ReadOnlySpan{byte})"/>.
 /// This hash struct provides structural equality.
+/// Hash text consists of exactly 64 hexadecimal digits. Parsing accepts either case;
+/// formatting always uses lowercase. Format strings and format providers are ignored.
 /// </remarks>
-public struct Hash : IEquatable<Hash>
+public struct Hash : IEquatable<Hash>, ISpanParsable<Hash>, ISpanFormattable
 {
     /// <summary>
     /// The size of this hash is 32 bytes.
     /// </summary>
     public const int Size = 32;
+
+    private const int HexLength = Size * 2;
 
     // Use explicit fields to avoid garbage at debugging time
 #pragma warning disable 169
@@ -84,12 +90,70 @@ public struct Hash : IEquatable<Hash>
         return hash;
     }
 
+    /// <summary>Parses a hash from exactly 64 hexadecimal digits, in either case.</summary>
+    /// <param name="s">The hexadecimal string.</param>
+    /// <returns>The parsed hash.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="s"/> is null.</exception>
+    /// <exception cref="FormatException"><paramref name="s"/> is not exactly 64 hexadecimal digits.</exception>
+    public static Hash Parse(string s)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        return Parse(s.AsSpan());
+    }
+
+    /// <summary>Parses a hash from exactly 64 hexadecimal digits, in either case.</summary>
+    /// <param name="s">The hexadecimal characters.</param>
+    /// <returns>The parsed hash.</returns>
+    /// <exception cref="FormatException"><paramref name="s"/> is not exactly 64 hexadecimal digits.</exception>
+    public static Hash Parse(ReadOnlySpan<char> s) =>
+        TryParse(s, out var result) ? result : throw new FormatException("Expected exactly 64 hexadecimal digits.");
+
+    /// <summary>Tries to parse a hash from exactly 64 hexadecimal digits, in either case.</summary>
+    /// <param name="s">The hexadecimal string.</param>
+    /// <param name="result">The parsed hash on success, or the default hash on failure.</param>
+    /// <returns><see langword="true"/> if parsing succeeded; otherwise, <see langword="false"/>.</returns>
+    public static bool TryParse([NotNullWhen(true)] string? s, out Hash result) => TryParse(s.AsSpan(), out result);
+
+    /// <summary>Tries to parse a hash from exactly 64 hexadecimal digits, in either case.</summary>
+    /// <param name="s">The hexadecimal characters.</param>
+    /// <param name="result">The parsed hash on success, or the default hash on failure.</param>
+    /// <returns><see langword="true"/> if parsing succeeded; otherwise, <see langword="false"/>.</returns>
+    public static bool TryParse(ReadOnlySpan<char> s, out Hash result)
+    {
+        result = default;
+        if (s.Length != HexLength) return false;
+
+        var bytes = result.AsSpan();
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var high = HexValue(s[i * 2]);
+            var low = HexValue(s[i * 2 + 1]);
+            if (high < 0 || low < 0)
+            {
+                result = default;
+                return false;
+            }
+            bytes[i] = (byte)((high << 4) | low);
+        }
+        return true;
+    }
+
+    static Hash IParsable<Hash>.Parse(string s, IFormatProvider? provider) => Parse(s);
+
+    static Hash ISpanParsable<Hash>.Parse(ReadOnlySpan<char> s, IFormatProvider? provider) => Parse(s);
+
+    static bool IParsable<Hash>.TryParse([NotNullWhen(true)] string? s, IFormatProvider? provider, out Hash result) =>
+        TryParse(s, out result);
+
+    static bool ISpanParsable<Hash>.TryParse(ReadOnlySpan<char> s, IFormatProvider? provider, out Hash result) =>
+        TryParse(s, out result);
+
     public bool Equals(Hash other)
     {
         return CryptographicOperations.FixedTimeEquals(AsSpan(), other.AsSpan());
     }
 
-    public override bool Equals(object obj)
+    public override bool Equals(object? obj)
     {
         return obj is Hash other && Equals(other);
     }
@@ -105,19 +169,38 @@ public struct Hash : IEquatable<Hash>
         return hashcode;
     }
 
-    public override string ToString()
+    /// <summary>Returns the hash as 64 lowercase hexadecimal digits.</summary>
+    public override string ToString() =>
+        string.Create(HexLength, this, static (span, hash) => hash.TryFormat(span, out _));
+
+    /// <summary>Writes the hash as 64 lowercase hexadecimal digits without allocating a string.</summary>
+    /// <param name="destination">The buffer to receive the characters.</param>
+    /// <param name="charsWritten">64 on success, or zero if the buffer is too short.</param>
+    /// <returns><see langword="false"/> if the buffer is too short, leaving it unchanged; otherwise, <see langword="true"/>.</returns>
+    public bool TryFormat(Span<char> destination, out int charsWritten)
     {
-        return string.Create(Size * 2, this, (span, hash) =>
+        if (destination.Length < HexLength)
         {
-            var data = hash.AsSpan();
-            for (int i = 0; i < data.Length; i++)
-            {
-                var b = data[i];
-                span[i * 2] = (char)Hex[(b >> 4) & 0xF];
-                span[i * 2 + 1] = (char)Hex[b & 0xF];
-            }
-        });
+            charsWritten = 0;
+            return false;
+        }
+
+        const string Hex = "0123456789abcdef";
+        var bytes = AsSpan();
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var b = bytes[i];
+            destination[i * 2] = Hex[b >> 4];
+            destination[i * 2 + 1] = Hex[b & 0xF];
+        }
+        charsWritten = HexLength;
+        return true;
     }
+
+    string IFormattable.ToString(string? format, IFormatProvider? formatProvider) => ToString();
+
+    bool ISpanFormattable.TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider) =>
+        TryFormat(destination, out charsWritten);
 
     /// <summary>
     /// Creates a span from a hash. The span returned has to follow the same lifetime than the hash referenced.
@@ -146,23 +229,11 @@ public struct Hash : IEquatable<Hash>
         throw new ArgumentOutOfRangeException("data", $"Invalid size {size} of the data. Expecting 32");
     }
 
-    private static ReadOnlySpan<byte> Hex => new ReadOnlySpan<byte>(new byte[]
+    private static int HexValue(char c) => c switch
     {
-        (byte)'0',
-        (byte)'1',
-        (byte)'2',
-        (byte)'3',
-        (byte)'4',
-        (byte)'5',
-        (byte)'6',
-        (byte)'7',
-        (byte)'8',
-        (byte)'9',
-        (byte)'a',
-        (byte)'b',
-        (byte)'c',
-        (byte)'d',
-        (byte)'e',
-        (byte)'f',
-    });
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => -1,
+    };
 }

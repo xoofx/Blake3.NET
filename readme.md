@@ -53,6 +53,15 @@ Console.WriteLine(hash);
 // Prints f890484173e516bfd935ef3d22b912dc9738de38743993cfedf2c9473b3216a4
 ```
 
+Use `Hash.Parse` or `Hash.TryParse` to read a 64-digit hexadecimal digest in either case.
+`ToString()` returns lowercase hex. To avoid a string allocation, write into a span:
+
+```c#
+Span<char> hex = stackalloc char[Blake3.Hash.Size * 2];
+hash.TryFormat(hex, out int written);
+var parsed = Blake3.Hash.Parse(hex[..written]);
+```
+
 Or use the disposable `Hasher` type for incremental updates:
 
 ```c#
