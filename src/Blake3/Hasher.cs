@@ -506,7 +506,11 @@ public sealed class Hasher : IDisposable
 
     private Span<uint> ChunkChainingValue => _state.AsSpan(ChainingValueLength, ChainingValueLength);
 
-    private Span<byte> Block => MemoryMarshal.AsBytes(_state.AsSpan(BlockOffset, BlockWords));
+    private Span<byte> Block
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => MemoryMarshal.AsBytes(_state.AsSpan(BlockOffset, BlockWords));
+    }
 
     private Span<uint> ChainingValueStack =>
         _chainingValueStack.AsSpan(0, Blake3ManagedCore.MaximumDepth * ChainingValueLength);
