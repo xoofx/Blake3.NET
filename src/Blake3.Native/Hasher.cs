@@ -55,18 +55,7 @@ public unsafe partial struct Hasher : IDisposable
     public static Hash Hash(ReadOnlySpan<byte> input)
     {
         var hash = new Hash();
-        fixed (void* ptr = input)
-        {
-            var size = input.Length;
-            if (size <= LimitPreemptive)
-            {
-                blake3_hash(ptr, (void*) size, &hash);
-            }
-            else
-            {
-                blake3_hash_preemptive(ptr, (void*)size, &hash);
-            }
-        }
+        HashCore(input, &hash);
         return hash;
     }
 
@@ -74,27 +63,20 @@ public unsafe partial struct Hasher : IDisposable
     /// The default hash function.
     /// </summary>
     /// <param name="input">The input data to hash.</param>
-    /// <param name="output">The output hash.</param>
+    /// <param name="output">The destination for the hash. An empty span requests no output.</param>
     /// <remarks>
     /// For an incremental version that accepts multiple writes <see cref="Update{T}"/>
     /// This function is always single-threaded. For multi-threading support <see cref="UpdateWithJoin"/> 
     /// </remarks>
     public static void Hash(ReadOnlySpan<byte> input, Span<byte> output)
     {
-        if (output.Length == 32)
+        if (output.IsEmpty) return;
+
+        if (output.Length == Blake3.Hash.Size)
         {
             fixed (void* ptrOut = output)
-            fixed (void* ptr = input)
             {
-                var size = input.Length;
-                if (size <= LimitPreemptive)
-                {
-                    blake3_hash(ptr, (void*) size, ptrOut);
-                }
-                else
-                {
-                    blake3_hash_preemptive(ptr, (void*) size, ptrOut);
-                }
+                HashCore(input, ptrOut);
             }
         }
         else
@@ -139,14 +121,8 @@ public unsafe partial struct Hasher : IDisposable
     /// The 8 KiB buffer currently used by std::io::copy is enough to leverage AVX2, for example, but not enough to leverage AVX-512.
     /// A 16 KiB buffer is large enough to leverage all currently supported SIMD instruction sets.
     /// </remarks>
-    public void Update(ReadOnlySpan<byte> data)
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            FastUpdate(_hasher, ptr, data.Length);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void Update(ReadOnlySpan<byte> data) => UpdateCore(data, join: false);
 
     /// <summary>
     /// Add input data to the hash state. You can call this any number of times.
@@ -160,14 +136,8 @@ public unsafe partial struct Hasher : IDisposable
     /// The 8 KiB buffer currently used by std::io::copy is enough to leverage AVX2, for example, but not enough to leverage AVX-512.
     /// A 16 KiB buffer is large enough to leverage all currently supported SIMD instruction sets.
     /// </remarks>
-    public void Update<T>(ReadOnlySpan<T> data) where T : unmanaged
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            FastUpdate(_hasher, ptr, data.Length * sizeof(T));
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void Update<T>(ReadOnlySpan<T> data) where T : unmanaged => UpdateCore(data, join: false);
 
     /// <summary>
     /// Add input bytes to the hash state, as with update, but potentially using multi-threading.
@@ -181,14 +151,8 @@ public unsafe partial struct Hasher : IDisposable
     /// Where memory mapping is not possible, good multi-threading performance requires doing IO on a background thread, to avoid sleeping all your worker threads while the input buffer is (serially) refilled.
     /// This is quite complicated compared to memory mapping.
     /// </remarks>
-    public void UpdateWithJoin(ReadOnlySpan<byte> data)
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            blake3_update_rayon(_hasher, ptr, (void*)data.Length);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void UpdateWithJoin(ReadOnlySpan<byte> data) => UpdateCore(data, join: true);
 
     /// <summary>
     /// Add input data span to the hash state, as with update, but potentially using multi-threading.
@@ -202,15 +166,8 @@ public unsafe partial struct Hasher : IDisposable
     /// Where memory mapping is not possible, good multi-threading performance requires doing IO on a background thread, to avoid sleeping all your worker threads while the input buffer is (serially) refilled.
     /// This is quite complicated compared to memory mapping.
     /// </remarks>
-    public void UpdateWithJoin<T>(ReadOnlySpan<T> data) where T : unmanaged
-    {
-        if (_hasher == null) ThrowNullReferenceException();
-        fixed (void* ptr = data)
-        {
-            void* size = (void*) (IntPtr) (data.Length * sizeof(T));
-            blake3_update_rayon(_hasher, ptr, size);
-        }
-    }
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
+    public void UpdateWithJoin<T>(ReadOnlySpan<T> data) where T : unmanaged => UpdateCore(data, join: true);
 
     /// <summary>
     /// Finalize the hash state and return the Hash of the input.
@@ -232,15 +189,17 @@ public unsafe partial struct Hasher : IDisposable
     /// <summary>
     /// Finalize the hash state to the output span, which can supply any number of output bytes.
     /// </summary>
-    /// <param name="hash">The output hash, which can supply any number of output bytes.</param>
+    /// <param name="hash">The destination for the hash, which may be empty.</param>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
     /// <remarks>
     /// This method is idempotent. Calling it twice will give the same result. You can also add more input and finalize again.
     /// </remarks>
     public void Finalize(Span<byte> hash)
     {
         if (_hasher == null) ThrowNullReferenceException();
-        ref var pData = ref MemoryMarshal.GetReference(hash);
-        fixed (void* ptr = &pData)
+        if (hash.IsEmpty) return;
+
+        fixed (void* ptr = hash)
         {
             var size = hash.Length;
             if (size == Blake3.Hash.Size)
@@ -258,15 +217,17 @@ public unsafe partial struct Hasher : IDisposable
     /// Finalize the hash state to the output span, which can supply any number of output bytes.
     /// </summary>
     /// <param name="offset">The offset to seek to in the output stream, relative to the start.</param>
-    /// <param name="hash">The output hash, which can supply any number of output bytes.</param>
+    /// <param name="hash">The destination for the hash, which may be empty.</param>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
     /// <remarks>
     /// This method is idempotent. Calling it twice will give the same result. You can also add more input and finalize again.
     /// </remarks>
     public void Finalize(ulong offset, Span<byte> hash)
     {
         if (_hasher == null) ThrowNullReferenceException();
-        ref var pData = ref MemoryMarshal.GetReference(hash);
-        fixed (void* ptr = &pData)
+        if (hash.IsEmpty) return;
+
+        fixed (void* ptr = hash)
         {
             blake3_finalize_seek_xof(_hasher, offset, ptr, (void*)(IntPtr)hash.Length);
         }
@@ -276,7 +237,9 @@ public unsafe partial struct Hasher : IDisposable
     /// Finalize the hash state to the output span, which can supply any number of output bytes.
     /// </summary>
     /// <param name="offset">The offset to seek to in the output stream, relative to the start.</param>
-    /// <param name="hash">The output hash, which can supply any number of output bytes.</param>
+    /// <param name="hash">The destination for the hash, which may be empty.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative.</exception>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
     /// <remarks>
     /// This method is idempotent. Calling it twice will give the same result. You can also add more input and finalize again.
     /// </remarks>
@@ -329,26 +292,61 @@ public unsafe partial struct Hasher : IDisposable
     /// <summary>
     /// Construct a new Hasher for the key derivation function.
     /// </summary>
+    /// <param name="str">The UTF-8 context bytes, which may be empty.</param>
     /// <returns>A new instance of the hasher</returns>
     /// <remarks>
     /// The struct returned needs to be disposed explicitly.
     /// </remarks>
     public static Hasher NewDeriveKey(ReadOnlySpan<byte> str)
     {
-        fixed(void* ptr = str)
+        fixed (void* ptr = GetPinnableInput(str))
             return new Hasher(blake3_new_derive_key(ptr, (void*)str.Length));
     }
 
+    // Rust slices require a non-null address even for empty inputs. Pin a static byte
+    // in that case, but always pass the original length to the native function.
+    private static ReadOnlySpan<byte> GetPinnableInput(ReadOnlySpan<byte> input) =>
+        input.IsEmpty ? "\0"u8 : input;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FastUpdate(void* hasher, void* ptr, long size)
+    private static void HashCore(ReadOnlySpan<byte> input, void* output)
     {
-        if (size <= LimitPreemptive)
+        fixed (void* ptr = GetPinnableInput(input))
         {
-            blake3_update(hasher, ptr, (void*)size);
+            if (input.Length <= LimitPreemptive)
+            {
+                blake3_hash(ptr, (void*)input.Length, output);
+            }
+            else
+            {
+                blake3_hash_preemptive(ptr, (void*)input.Length, output);
+            }
         }
-        else
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void UpdateCore<T>(ReadOnlySpan<T> data, bool join) where T : unmanaged
+    {
+        if (_hasher == null) ThrowNullReferenceException();
+
+        // Pinning an empty span can yield null, which Rust slices forbid even at length zero.
+        if (data.IsEmpty) return;
+
+        var size = (nuint)data.Length * (nuint)sizeof(T);
+        fixed (void* ptr = data)
         {
-            blake3_update_preemptive(hasher, ptr, (void*)size);
+            if (join)
+            {
+                blake3_update_rayon(_hasher, ptr, (void*)size);
+            }
+            else if (size <= LimitPreemptive)
+            {
+                blake3_update(_hasher, ptr, (void*)size);
+            }
+            else
+            {
+                blake3_update_preemptive(_hasher, ptr, (void*)size);
+            }
         }
     }
 

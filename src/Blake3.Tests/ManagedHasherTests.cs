@@ -86,6 +86,13 @@ public class ManagedHasherTests
         ManagedHasher.Hash(ReadOnlySpan<byte>.Empty, output);
 
         Assert.That(Convert.ToHexStringLower(output), Is.EqualTo(expected));
+
+        var nativeDigest = Hasher.Hash(ReadOnlySpan<byte>.Empty);
+        Assert.That(nativeDigest.AsSpan().SequenceEqual(output.AsSpan(0, Hash.Size)), Is.True);
+
+        var destination = new byte[Hash.Size];
+        Hasher.Hash(ReadOnlySpan<byte>.Empty, destination);
+        Assert.That(destination, Is.EqualTo(output[..Hash.Size]));
     }
 
     [Test]
@@ -459,6 +466,16 @@ public class ManagedHasherTests
 
             Assert.That(joined.Finalize(), Is.EqualTo(ordered.Finalize()), $"Prefix chunks: {prefixChunks}");
         }
+    }
+
+    [Test]
+    public void EmptyDeriveKeyByteContextMatchesEmptyString()
+    {
+        using var native = Hasher.NewDeriveKey(ReadOnlySpan<byte>.Empty);
+        using var managed = ManagedHasher.NewDeriveKey(string.Empty);
+        native.Update("input"u8);
+        managed.Update("input"u8);
+        AssertManagedHashEqualsNative(managed.Finalize(), native.Finalize());
     }
 
     [Test]
