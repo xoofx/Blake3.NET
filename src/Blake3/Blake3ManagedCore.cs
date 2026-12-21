@@ -24,7 +24,6 @@ namespace Blake3;
 internal static partial class Blake3ManagedCore
 {
     internal const int OutputLength = 32;
-    internal const int KeyLength = 32;
     internal const int BlockLength = 64;
     internal const int ChunkLength = 1024;
     internal const int MaximumDepth = 54;
@@ -208,7 +207,7 @@ internal static partial class Blake3ManagedCore
     }
 
     [SkipLocalsInit]
-    internal static void HashSingleChunk(ReadOnlySpan<byte> input, Span<byte> output)
+    internal static void HashSingleChunk(ReadOnlySpan<byte> input, Span<byte> output, ReadOnlySpan<uint> keyWords, uint mode)
     {
         if (input.Length > ChunkLength)
         {
@@ -220,11 +219,11 @@ internal static partial class Blake3ManagedCore
             if (Sse41.IsSupported)
             {
                 HashChunk32Sse41(
-                    ref MemoryMarshal.GetReference(InitializationVector),
+                    ref MemoryMarshal.GetReference(keyWords),
                     ref MemoryMarshal.GetReference(input),
                     input.Length,
                     0,
-                    0,
+                    mode,
                     ChunkEnd | Root,
                     ref Unsafe.As<byte, uint>(ref MemoryMarshal.GetReference(output)));
                 return;
@@ -233,23 +232,23 @@ internal static partial class Blake3ManagedCore
             if (AdvSimd.Arm64.IsSupported)
             {
                 HashChunk32ScalarArm64(
-                    ref MemoryMarshal.GetReference(InitializationVector),
+                    ref MemoryMarshal.GetReference(keyWords),
                     ref MemoryMarshal.GetReference(input),
                     input.Length,
                     0,
-                    0,
+                    mode,
                     ChunkEnd | Root,
                     ref Unsafe.As<byte, uint>(ref MemoryMarshal.GetReference(output)));
                 return;
             }
         }
 
-        HashSingleChunkFallback(input, output);
+        HashSingleChunkFallback(input, output, keyWords, mode);
     }
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void HashSingleChunkFallback(ReadOnlySpan<byte> input, Span<byte> output)
+    private static void HashSingleChunkFallback(ReadOnlySpan<byte> input, Span<byte> output, ReadOnlySpan<uint> keyWords, uint mode)
     {
         ChainingValueBuffer chainingValueBuffer;
         BlockWordsBuffer blockWordsBuffer;
@@ -257,8 +256,8 @@ internal static partial class Blake3ManagedCore
         Unsafe.SkipInit(out blockWordsBuffer);
         Span<uint> chainingValue = chainingValueBuffer;
         Span<uint> blockWords = blockWordsBuffer;
-        InitializationVector.CopyTo(chainingValue);
-        var blockFlags = ChunkStart;
+        keyWords.CopyTo(chainingValue);
+        var blockFlags = mode | ChunkStart;
 
         while (input.Length > BlockLength)
         {
@@ -279,7 +278,7 @@ internal static partial class Blake3ManagedCore
                 Compress(chainingValue, blockWords, 0, BlockLength, blockFlags, chainingValue);
             }
 
-            blockFlags = 0;
+            blockFlags = mode;
             input = input[BlockLength..];
         }
 
@@ -331,7 +330,7 @@ internal static partial class Blake3ManagedCore
     /// Hashes a multi-chunk input while preserving a SIMD-width frontier of chaining values.
     /// </summary>
     [SkipLocalsInit]
-    internal static void HashAllAtOnce(ReadOnlySpan<byte> input, Span<byte> output)
+    internal static void HashAllAtOnce(ReadOnlySpan<byte> input, Span<byte> output, ReadOnlySpan<uint> keyWords, uint mode)
     {
         if (input.Length <= ChunkLength)
         {
@@ -341,35 +340,35 @@ internal static partial class Blake3ManagedCore
         WideChainingValuesBuffer chainingValuesBuffer;
         Unsafe.SkipInit(out chainingValuesBuffer);
         Span<uint> chainingValues = chainingValuesBuffer;
-        var chainingValueCount = CompressSubtreeWide(input, InitializationVector, 0, 0, chainingValues);
+        var chainingValueCount = CompressSubtreeWide(input, keyWords, 0, mode, chainingValues);
         while (chainingValueCount > 2)
         {
             chainingValueCount = CompressParentsParallel(
                 chainingValues,
                 chainingValueCount,
-                InitializationVector,
-                0,
+                keyWords,
+                mode,
                 chainingValues);
         }
 
         if (output.Length == OutputLength && BitConverter.IsLittleEndian)
         {
             Compress(
-                InitializationVector,
+                keyWords,
                 chainingValues[..16],
                 0,
                 BlockLength,
-                Parent | Root,
+                mode | Parent | Root,
                 MemoryMarshal.Cast<byte, uint>(output));
             return;
         }
 
-        WriteRootOutputFallback(chainingValues[..16], output);
+        WriteRootOutputFallback(chainingValues[..16], output, keyWords, mode);
     }
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void WriteRootOutputFallback(ReadOnlySpan<uint> rootBlockWords, Span<byte> output)
+    private static void WriteRootOutputFallback(ReadOnlySpan<uint> rootBlockWords, Span<byte> output, ReadOnlySpan<uint> keyWords, uint mode)
     {
         BlockWordsBuffer outputWordsBuffer;
         OutputBlockBuffer outputBlockBuffer;
@@ -381,11 +380,11 @@ internal static partial class Blake3ManagedCore
         while (!output.IsEmpty)
         {
             Compress(
-                InitializationVector,
+                keyWords,
                 rootBlockWords,
                 outputBlockCounter,
                 BlockLength,
-                Parent | Root,
+                mode | Parent | Root,
                 outputWords);
             WordsToBytes(outputWords, outputBlock);
             var take = Math.Min(output.Length, outputBlock.Length);

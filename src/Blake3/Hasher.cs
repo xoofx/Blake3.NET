@@ -21,7 +21,7 @@ namespace Blake3;
 /// <see cref="NewDeriveKey(string)"/> to construct an instance.
 /// Dispose instances promptly to clear their state and return internal buffers to the shared pool.
 /// </remarks>
-public sealed class Hasher : IDisposable
+public sealed partial class Hasher : IDisposable
 {
     private const int ChainingValueLength = 8;
     private const int ParallelThresholdBytes = 192 * 1024;
@@ -138,11 +138,11 @@ public sealed class Hasher : IDisposable
                 }
             }
 
-            Blake3ManagedCore.HashSingleChunk(input, hash.AsSpan());
+            Blake3ManagedCore.HashSingleChunk(input, hash.AsSpan(), Blake3ManagedCore.InitializationVector, 0);
         }
         else
         {
-            Blake3ManagedCore.HashAllAtOnce(input, hash.AsSpan());
+            Blake3ManagedCore.HashAllAtOnce(input, hash.AsSpan(), Blake3ManagedCore.InitializationVector, 0);
         }
 
         return hash;
@@ -153,15 +153,46 @@ public sealed class Hasher : IDisposable
     /// </summary>
     /// <param name="input">The bytes to hash.</param>
     /// <param name="output">The destination for the hash output.</param>
-    public static void Hash(ReadOnlySpan<byte> input, Span<byte> output)
+    public static void Hash(ReadOnlySpan<byte> input, Span<byte> output) =>
+        HashCore(input, output, Blake3ManagedCore.InitializationVector, 0);
+
+    private static void HashCore(ReadOnlySpan<byte> input, Span<byte> output, ReadOnlySpan<uint> keyWords, uint mode)
     {
         if (input.Length <= Blake3ManagedCore.ChunkLength)
         {
-            Blake3ManagedCore.HashSingleChunk(input, output);
+            Blake3ManagedCore.HashSingleChunk(input, output, keyWords, mode);
             return;
         }
 
-        Blake3ManagedCore.HashAllAtOnce(input, output);
+        Blake3ManagedCore.HashAllAtOnce(input, output, keyWords, mode);
+    }
+
+    private static Hash HashKeyedCore(ReadOnlySpan<byte> key, ReadOnlySpan<byte> input)
+    {
+        Span<uint> keyWords = stackalloc uint[ChainingValueLength];
+        Blake3ManagedCore.BytesToWords(key, keyWords);
+        return HashWithKey(input, keyWords, Blake3ManagedCore.KeyedHash);
+    }
+
+    private static Hash DeriveKeyCore(ReadOnlySpan<byte> context, ReadOnlySpan<byte> keyMaterial)
+    {
+        Span<uint> contextKey = stackalloc uint[ChainingValueLength];
+        GetContextKey(context, contextKey);
+        return HashWithKey(keyMaterial, contextKey, Blake3ManagedCore.DeriveKeyMaterial);
+    }
+
+    private static Hash HashWithKey(ReadOnlySpan<byte> input, Span<uint> keyWords, uint mode)
+    {
+        try
+        {
+            var hash = new Hash();
+            HashCore(input, hash.AsSpan(), keyWords, mode);
+            return hash;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(keyWords));
+        }
     }
 
     /// <summary>
@@ -178,12 +209,8 @@ public sealed class Hasher : IDisposable
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="key"/> is not exactly 32 bytes.</exception>
     public static Hasher NewKeyed(ReadOnlySpan<byte> key)
     {
-        if (key.Length != Blake3ManagedCore.KeyLength)
-        {
-            throw new ArgumentOutOfRangeException(nameof(key), "Expecting the key to be 32 bytes");
-        }
-
-        Span<uint> keyWords = stackalloc uint[8];
+        ValidateKey(key);
+        Span<uint> keyWords = stackalloc uint[ChainingValueLength];
         Blake3ManagedCore.BytesToWords(key, keyWords);
         return new Hasher(keyWords, Blake3ManagedCore.KeyedHash);
     }
@@ -197,7 +224,7 @@ public sealed class Hasher : IDisposable
     public static Hasher NewDeriveKey(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return NewDeriveKeyCore(Encoding.UTF8.GetBytes(text));
+        return NewDeriveKey(Encoding.UTF8.GetBytes(text));
     }
 
     /// <summary>
@@ -208,9 +235,11 @@ public sealed class Hasher : IDisposable
     /// <remarks>Invalid UTF-8 is replaced to match the native wrapper's lossy UTF-8 conversion.</remarks>
     public static Hasher NewDeriveKey(ReadOnlySpan<byte> str)
     {
-        // The native wrapper converts its byte input with Rust's String::from_utf8_lossy.
-        var normalizedContext = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(str));
-        return NewDeriveKeyCore(normalizedContext);
+        Span<uint> contextKey = stackalloc uint[ChainingValueLength];
+        GetContextKey(str, contextKey);
+        var hasher = new Hasher(contextKey, Blake3ManagedCore.DeriveKeyMaterial);
+        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(contextKey));
+        return hasher;
     }
 
     /// <summary>
@@ -559,21 +588,20 @@ public sealed class Hasher : IDisposable
 
     private uint ChunkStartFlag => _blocksCompressed == 0 ? Blake3ManagedCore.ChunkStart : 0;
 
-    private static Hasher NewDeriveKeyCore(ReadOnlySpan<byte> context)
+    private static void GetContextKey(ReadOnlySpan<byte> context, Span<uint> contextKey)
     {
-        Span<byte> contextKey = stackalloc byte[Blake3ManagedCore.KeyLength];
-        using (var contextHasher = new Hasher(Blake3ManagedCore.InitializationVector, Blake3ManagedCore.DeriveKeyContext))
+        // Match Rust's String::from_utf8_lossy without re-encoding valid UTF-8.
+        if (!System.Text.Unicode.Utf8.IsValid(context))
         {
-            contextHasher.Update(context);
-            contextHasher.Finalize(contextKey);
+            context = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(context));
         }
 
-        Span<uint> contextKeyWords = stackalloc uint[8];
-        Blake3ManagedCore.BytesToWords(contextKey, contextKeyWords);
-        CryptographicOperations.ZeroMemory(contextKey);
-        var hasher = new Hasher(contextKeyWords, Blake3ManagedCore.DeriveKeyMaterial);
-        CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(contextKeyWords));
-        return hasher;
+        var bytes = MemoryMarshal.AsBytes(contextKey);
+        HashCore(context, bytes, Blake3ManagedCore.InitializationVector, Blake3ManagedCore.DeriveKeyContext);
+        if (!BitConverter.IsLittleEndian)
+        {
+            Blake3ManagedCore.BytesToWords(bytes, contextKey);
+        }
     }
 
     private void CompleteChunkState(Span<uint> chainingValue)

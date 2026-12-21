@@ -11,8 +11,8 @@ Both `Blake3` and `Blake3.Native` support the core hashing modes of the
 | Rust | Both .NET packages |
 |---|---|
 | `hash` | `Hasher.Hash(input)` returns a 32-byte `Hash`. `Hasher.Hash(input, output)` fills an arbitrary-length destination. |
-| `keyed_hash` | Use `Hasher.NewKeyed(key)`, `Update(input)`, then `Finalize()`. There is no one-shot helper. |
-| `derive_key` | Use `Hasher.NewDeriveKey(context)`, `Update(material)`, then `Finalize()`. Use `AsSpan()` for the resulting bytes. |
+| `keyed_hash` | `Hasher.HashKeyed(key, input)` returns the 32-byte authentication tag. |
+| `derive_key` | `Hasher.DeriveKey(context, material)` accepts a string or UTF-8 bytes and returns the 32-byte derived key as a `Hash`. |
 | `Hasher::new`, `Default` | `Hasher.New()`. Use the factory, not the parameterless constructor. |
 | `new_keyed`, `new_derive_key` | `NewKeyed` takes a 32-byte key. `NewDeriveKey` accepts a string or UTF-8 bytes. |
 | `update`, `update_rayon`, `reset` | `Update`, `UpdateWithJoin`, `Reset`. These return `void`, not a chainable hasher. |
@@ -31,7 +31,7 @@ the underlying state. Use `Clone()` instead when the two copies need independent
 
 | Rust | Both .NET packages |
 |---|---|
-| `OUT_LEN` | `Hash.Size` (32 bytes). There are no public equivalents of `KEY_LEN`, `BLOCK_LEN` or `CHUNK_LEN`. |
+| `OUT_LEN`, `KEY_LEN` | `Hash.Size` and `Hasher.KeySize` (32 bytes each). `BLOCK_LEN` and `CHUNK_LEN` are not public. |
 | `Hash::as_bytes`, `as_slice` | `AsSpan()` exposes a writable span over the digest. |
 | `from_bytes`, `from_slice` | `Hash.FromBytes(bytes)` or `CopyFromBytes(bytes)` on an existing hash. Invalid lengths throw. |
 | `to_hex`, `Display` | `ToString()` returns lowercase hexadecimal. |

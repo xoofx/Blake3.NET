@@ -95,22 +95,20 @@ blake3Stream.Write(Encoding.UTF8.GetBytes("BLAKE3"));
 var hash = blake3Stream.ComputeHash();
 ```
 
-Or produce a message authentication code using a 256-bit key:
+Produce a message authentication code using a secret key of exactly `Hasher.KeySize` (32) bytes:
 
 ```c#
-using var blake3 = Hasher.NewKeyed(macKey);
-blake3.UpdateWithJoin(message);
-var tag = blake3.Finalize();
-byte[] authenticationTag = tag.AsSpan().ToArray();
-````
+var tag = Hasher.HashKeyed(macKey, message);
+```
 
-Or derive a subkey from a master key:
+For incremental or parallel input, use `Hasher.NewKeyed(macKey)` with `Update` or `UpdateWithJoin`.
+
+Derive a subkey from key material using a fixed, globally unique context for each purpose.
+Use `Hasher.NewDeriveKey(context)` instead for incremental key material.
 
 ```c#
 const string context = "[application] [commit timestamp] [purpose]";
-using var blake3 = Hasher.NewDeriveKey(Encoding.UTF8.GetBytes(context));
-blake3.Update(inputKeyingMaterial);
-var derivedKey = blake3.Finalize();
+var derivedKey = Hasher.DeriveKey(context, inputKeyingMaterial);
 byte[] subkey = derivedKey.AsSpan().ToArray();
 ```
 

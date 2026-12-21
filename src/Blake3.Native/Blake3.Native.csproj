@@ -4,6 +4,7 @@
 
   <PropertyGroup>
     <AssemblyName>Blake3.Native</AssemblyName>
+    <DefineConstants>$(DefineConstants);BLAKE3_NATIVE</DefineConstants>
     <RootNamespace>Blake3</RootNamespace>
     <PackageId>Blake3.Native</PackageId>
 
@@ -27,6 +28,7 @@
 
   <ItemGroup>
     <Compile Include="..\Blake3\Hash.cs" Link="Hash.cs" />
+    <Compile Include="..\Blake3\Hasher.Keyed.cs" Link="Hasher.Keyed.cs" />
     <Compile Include="..\Blake3\Blake3HashAlgorithm.cs" Link="Blake3HashAlgorithm.cs" />
     <Compile Include="..\Blake3\Blake3Stream.cs" Link="Blake3Stream.cs" />
   </ItemGroup>

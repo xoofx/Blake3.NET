@@ -298,7 +298,7 @@ public unsafe partial struct Hasher : IDisposable
     /// </remarks>
     public static Hasher NewKeyed(ReadOnlySpan<byte> key)
     {
-        if (key.Length != 32) throw new ArgumentOutOfRangeException(nameof(key), "Expecting the key to be 32 bytes");
+        ValidateKey(key);
 
         fixed(void* ptr = key)
             return new Hasher(blake3_new_keyed(ptr));
@@ -328,6 +328,28 @@ public unsafe partial struct Hasher : IDisposable
     {
         fixed (void* ptr = GetPinnableInput(str))
             return new Hasher(blake3_new_derive_key(ptr, (void*)str.Length));
+    }
+
+    private static Hash HashKeyedCore(ReadOnlySpan<byte> key, ReadOnlySpan<byte> input)
+    {
+        var hash = new Hash();
+        fixed (byte* keyPtr = key)
+        fixed (byte* inputPtr = GetPinnableInput(input))
+        {
+            blake3_keyed_hash(keyPtr, inputPtr, (nuint)input.Length, &hash);
+        }
+        return hash;
+    }
+
+    private static Hash DeriveKeyCore(ReadOnlySpan<byte> context, ReadOnlySpan<byte> keyMaterial)
+    {
+        var hash = new Hash();
+        fixed (byte* contextPtr = GetPinnableInput(context))
+        fixed (byte* materialPtr = GetPinnableInput(keyMaterial))
+        {
+            blake3_derive_key(contextPtr, (nuint)context.Length, materialPtr, (nuint)keyMaterial.Length, &hash);
+        }
+        return hash;
     }
 
     // Rust slices require a non-null address even for empty inputs. Pin a static byte
@@ -432,6 +454,14 @@ public unsafe partial struct Hasher : IDisposable
     [LibraryImport(DllName, EntryPoint = "blake3_hash")]
     [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
     private static partial void blake3_hash_preemptive(void* ptr, void* size, void* ptrOut);
+
+    [LibraryImport(DllName)]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+    private static partial void blake3_keyed_hash(byte* key, byte* input, nuint size, Hash* output);
+
+    [LibraryImport(DllName)]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvCdecl) })]
+    private static partial void blake3_derive_key(byte* context, nuint contextSize, byte* material, nuint materialSize, Hash* output);
 
     [LibraryImport(DllName)]
     [SuppressGCTransition]

@@ -114,10 +114,14 @@ public class ManagedHasherTests
             var actualHash = new byte[expectedHash.Length];
             var actualKeyedHash = new byte[expectedKeyedHash.Length];
             var actualDeriveKey = new byte[expectedDeriveKey.Length];
+            byte[] keyedDigest;
+            byte[] derivedKey;
 
             if (native)
             {
                 Hasher.Hash(input, actualHash);
+                keyedDigest = Hasher.HashKeyed(key, input).AsSpan().ToArray();
+                derivedKey = Hasher.DeriveKey(context, input).AsSpan().ToArray();
                 using var keyedHasher = Hasher.NewKeyed(key);
                 keyedHasher.Update(input);
                 keyedHasher.Finalize(actualKeyedHash);
@@ -128,6 +132,8 @@ public class ManagedHasherTests
             else
             {
                 ManagedHasher.Hash(input, actualHash);
+                keyedDigest = ManagedHasher.HashKeyed(key, input).AsSpan().ToArray();
+                derivedKey = ManagedHasher.DeriveKey(context, input).AsSpan().ToArray();
                 using var keyedHasher = ManagedHasher.NewKeyed(key);
                 keyedHasher.Update(input);
                 keyedHasher.Finalize(actualKeyedHash);
@@ -143,6 +149,8 @@ public class ManagedHasherTests
                 Assert.That(actualKeyedHash, Is.EqualTo(expectedKeyedHash), $"keyed input_len={inputLength}");
                 Assert.That(actualDeriveKey, Is.EqualTo(expectedDeriveKey), $"derive input_len={inputLength}");
                 Assert.That(digest, Is.EqualTo(expectedHash[..Hash.Size]), $"default output input_len={inputLength}");
+                Assert.That(keyedDigest, Is.EqualTo(expectedKeyedHash[..Hash.Size]), $"one-shot keyed input_len={inputLength}");
+                Assert.That(derivedKey, Is.EqualTo(expectedDeriveKey[..Hash.Size]), $"one-shot derive input_len={inputLength}");
             });
         }
     }
@@ -475,6 +483,48 @@ public class ManagedHasherTests
 
             Assert.That(joined.Finalize(), Is.EqualTo(ordered.Finalize()), $"Prefix chunks: {prefixChunks}");
         }
+    }
+
+    [Test]
+    public void OneShotModesMatchAcrossContextAndInputBoundaries()
+    {
+        Assert.That(ManagedHasher.KeySize, Is.EqualTo(32));
+        Assert.That(Hasher.KeySize, Is.EqualTo(ManagedHasher.KeySize));
+        var input = CreateVectorInput(1024 * 1024 + 19);
+        var key = CreateVectorInput(Hasher.KeySize + 1);
+        AssertManagedHashEqualsNative(ManagedHasher.HashKeyed(key.AsSpan(1), input), Hasher.HashKeyed(key.AsSpan(1), input));
+
+        foreach (var context in new[] { "", "κλειδί 🔑", new string('x', 1025) })
+        {
+            var bytes = Encoding.UTF8.GetBytes(context);
+            using var native = Hasher.NewDeriveKey(context);
+            native.Update(input);
+            var expected = native.Finalize();
+            AssertManagedHashEqualsNative(ManagedHasher.DeriveKey(context, input), expected);
+            AssertManagedHashEqualsNative(ManagedHasher.DeriveKey(bytes, input), expected);
+            Assert.That(Hasher.DeriveKey(context, input), Is.EqualTo(expected));
+            Assert.That(Hasher.DeriveKey(bytes, input), Is.EqualTo(expected));
+        }
+
+        byte[] invalidUtf8 = [0x66, 0x80, 0x80, 0x6F];
+        var normalized = Encoding.UTF8.GetString(invalidUtf8);
+        var empty = ReadOnlySpan<byte>.Empty;
+        AssertManagedHashEqualsNative(ManagedHasher.DeriveKey(invalidUtf8, empty), Hasher.DeriveKey(normalized, empty));
+        AssertManagedHashEqualsNative(ManagedHasher.DeriveKey(normalized, empty), Hasher.DeriveKey(invalidUtf8, empty));
+        AssertManagedHashEqualsNative(ManagedHasher.DeriveKey(empty, empty), Hasher.DeriveKey(empty, empty));
+    }
+
+    [Test]
+    public void OneShotModesRejectInvalidKeysAndNullContexts()
+    {
+        foreach (var length in new[] { 0, Hasher.KeySize - 1, Hasher.KeySize + 1 })
+        {
+            var key = new byte[length];
+            Assert.Throws<ArgumentOutOfRangeException>(() => Hasher.HashKeyed(key, []));
+            Assert.Throws<ArgumentOutOfRangeException>(() => ManagedHasher.HashKeyed(key, []));
+        }
+        Assert.Throws<ArgumentNullException>(() => Hasher.DeriveKey((string)null, []));
+        Assert.Throws<ArgumentNullException>(() => ManagedHasher.DeriveKey((string)null, []));
     }
 
     [Test]
