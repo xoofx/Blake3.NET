@@ -118,12 +118,13 @@ These .NET 11 benchmarks compare the fully managed `Blake3` package with `Blake3
 which wraps the official Rust implementation. The tests ran on an AMD Ryzen 9 9950X
 (x64, AVX-512) and an Apple M4 Pro (ARM64, NEON).
 
-- **Small updates:** Hashing 1 KiB in 320 calls took 1.31 µs on x64 and 1.14 µs on ARM64,
-  compared with 2.78 µs and 2.38 µs for the native wrapper.
-- **One-shot hashing:** Managed `Hasher.Hash` had a lower mean at 10 of 11 input sizes on x64
-  and all 11 sizes on ARM64. Neither implementation allocated managed memory.
-- **Parallel hashing:** At 10 MB, managed `Hasher.UpdateWithJoin` reached about **130 GB/s**
-  on x64 and **31.4 GB/s** on ARM64, respectively 1.70× and 2.00× native parallel throughput.
+- **Small updates:** Hashing 64 B in 20 calls took 88 ns on x64 and 81 ns on ARM64,
+  compared with 181 ns and 167 ns for the native wrapper. Managed allocation per hasher
+  fell from 80 B to 64 B compared with 3.0.5.
+- **One-shot hashing:** Managed `Hasher.Hash` had a lower mean at 7 of 11 input sizes on x64
+  and 10 of 11 sizes on ARM64. Neither implementation allocated managed memory.
+- **Parallel hashing:** At 10 MB, managed `Hasher.UpdateWithJoin` reached about **120 GB/s**
+  on x64 and **30.7 GB/s** on ARM64, respectively 2.31× and 1.91× native parallel throughput.
 
 See the [full benchmark methodology and results](doc/benchmarks.md) for the x64 and ARM64
 environments, comparisons with other hash implementations, and explicit parallel measurements.
