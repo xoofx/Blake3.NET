@@ -173,6 +173,7 @@ public unsafe partial struct Hasher : IDisposable
     /// Finalize the hash state and return the Hash of the input.
     /// </summary>
     /// <returns>The calculated 256-bit/32-byte hash.</returns>
+    /// <exception cref="NullReferenceException">The hasher is uninitialized or disposed.</exception>
     /// <remarks>
     /// This method is idempotent. Calling it twice will give the same result. You can also add more input and finalize again.
     /// </remarks>
@@ -181,6 +182,7 @@ public unsafe partial struct Hasher : IDisposable
     public Hash Finalize()
 #pragma warning restore 465
     {
+        if (_hasher == null) ThrowNullReferenceException();
         var hash = new Hash();
         blake3_finalize(_hasher, &hash);
         return hash;

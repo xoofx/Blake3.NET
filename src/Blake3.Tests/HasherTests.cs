@@ -175,6 +175,16 @@ namespace Blake3.Tests
         }
 
         [Test]
+        public void TestFinalizeRejectsUninitializedAndDisposedHasher()
+        {
+            var hasher = Hasher.New();
+            hasher.Dispose();
+
+            Assert.Throws<NullReferenceException>(() => default(Hasher).Finalize());
+            Assert.Throws<NullReferenceException>(() => hasher.Finalize());
+        }
+
+        [Test]
         public void TestFinalizeWithNegativeOffset()
         {
             using var hasher = Hasher.New();
