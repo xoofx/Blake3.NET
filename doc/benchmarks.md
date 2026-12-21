@@ -40,8 +40,9 @@ with the first method at the same size, so a ratio above 1 means the method took
 Each operation includes creating, finalizing and disposing one hasher. The suite now runs
 both keyed and unkeyed cases. The published results below are for unkeyed hashing.
 
-`SmallUpdateLifecycleBenchmarks` measures the same lifecycle with a single managed update
-of 0, 64, 1024, 1025 or 65536 bytes to show the cost of crossing the first chunk boundary.
+`SmallUpdateLifecycleBenchmarks` compares managed and native hashers with a single update
+of 64, 1024, 1025 or 65536 bytes. The empty case skips the update to isolate the cost of
+creating, finalizing and disposing the hasher.
 
 The comparison below uses the same benchmark before (`04309da`) and after (`21a78f3`) the managed fast path for
 writes that fit in the current block. The reduction is in mean time for the whole operation.
