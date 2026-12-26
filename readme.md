@@ -54,7 +54,8 @@ Console.WriteLine(hash);
 ```
 
 Use `Hash.Parse` or `Hash.TryParse` to read a 64-digit hexadecimal digest in either case.
-`ToString()` returns lowercase hex. To avoid a string allocation, write into a span:
+`ToString()` and `TryFormat()` produce lowercase hex. Both packages use the built-in .NET
+hex formatters on .NET 9 and later. To avoid a string allocation, write into a span:
 
 ```c#
 Span<char> hex = stackalloc char[Blake3.Hash.Size * 2];
