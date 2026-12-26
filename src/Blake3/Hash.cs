@@ -171,7 +171,11 @@ public struct Hash : IEquatable<Hash>, ISpanParsable<Hash>, ISpanFormattable
 
     /// <summary>Returns the hash as 64 lowercase hexadecimal digits.</summary>
     public override string ToString() =>
+#if NET9_0_OR_GREATER
+        Convert.ToHexStringLower(AsSpan());
+#else
         string.Create(HexLength, this, static (span, hash) => hash.TryFormat(span, out _));
+#endif
 
     /// <summary>Writes the hash as 64 lowercase hexadecimal digits without allocating a string.</summary>
     /// <param name="destination">The buffer to receive the characters.</param>
@@ -179,6 +183,9 @@ public struct Hash : IEquatable<Hash>, ISpanParsable<Hash>, ISpanFormattable
     /// <returns><see langword="false"/> if the buffer is too short, leaving it unchanged; otherwise, <see langword="true"/>.</returns>
     public bool TryFormat(Span<char> destination, out int charsWritten)
     {
+#if NET9_0_OR_GREATER
+        return Convert.TryToHexStringLower(AsSpan(), destination, out charsWritten);
+#else
         if (destination.Length < HexLength)
         {
             charsWritten = 0;
@@ -195,6 +202,7 @@ public struct Hash : IEquatable<Hash>, ISpanParsable<Hash>, ISpanFormattable
         }
         charsWritten = HexLength;
         return true;
+#endif
     }
 
     string IFormattable.ToString(string? format, IFormatProvider? formatProvider) => ToString();

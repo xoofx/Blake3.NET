@@ -8,7 +8,7 @@
     <RootNamespace>Blake3</RootNamespace>
     <PackageId>Blake3.Native</PackageId>
 
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
     <Description>Blake3.Native is a managed wrapper around the Rust implementations of the BLAKE3 cryptographic hash function.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
