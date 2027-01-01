@@ -98,20 +98,28 @@ namespace Blake3.Tests
             Assert.AreEqual("!" + HasherTests.SimpleExpected + "!", destination.ToString());
         }
 
-        [Test]
-        public void TextInterfacesRoundTripManagedAndNativeHashes()
+        [TestCase(64)]
+        [TestCase(128)]
+        public void TextInterfacesRoundTripManagedAndNativeHashes(int length)
         {
             AssertRoundTrip(ManagedHasher.Hash(HasherTests.SimpleData));
             AssertRoundTrip(Hasher.Hash(HasherTests.SimpleData));
 
-            static void AssertRoundTrip<T>(T hash) where T : ISpanParsable<T>, ISpanFormattable
+            void AssertRoundTrip<T>(T hash) where T : ISpanParsable<T>, ISpanFormattable
             {
                 var provider = CultureInfo.InvariantCulture;
                 var text = hash.ToString("G", provider);
                 Assert.AreEqual(HasherTests.SimpleExpected, text);
-                Span<char> buffer = stackalloc char[64];
-                Assert.IsTrue(hash.TryFormat(buffer, out var written, "G", provider));
-                Assert.AreEqual(buffer.Length, written);
+                Span<char> buffer = stackalloc char[length];
+                buffer.Fill('!');
+                Assert.IsFalse(hash.TryFormat(buffer[..63], out var written, "G", provider));
+                Assert.AreEqual(0, written);
+                Assert.IsFalse(buffer.ContainsAnyExcept('!'));
+
+                Assert.IsTrue(hash.TryFormat(buffer, out written, "G", provider));
+                Assert.AreEqual(text.Length, written);
+                Assert.IsFalse(buffer[written..].ContainsAnyExcept('!'));
+                buffer = buffer[..written];
                 Assert.AreEqual(text, buffer.ToString());
 
                 Assert.AreEqual(hash, T.Parse(text, provider));
