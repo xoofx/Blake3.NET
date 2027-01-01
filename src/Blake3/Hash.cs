@@ -183,15 +183,16 @@ public struct Hash : IEquatable<Hash>, ISpanParsable<Hash>, ISpanFormattable
     /// <returns><see langword="false"/> if the buffer is too short, leaving it unchanged; otherwise, <see langword="true"/>.</returns>
     public bool TryFormat(Span<char> destination, out int charsWritten)
     {
-#if NET9_0_OR_GREATER
-        return Convert.TryToHexStringLower(AsSpan(), destination, out charsWritten);
-#else
         if (destination.Length < HexLength)
         {
             charsWritten = 0;
             return false;
         }
 
+#if NET9_0_OR_GREATER
+        // .NET 9.0.0 checks the destination length backwards (dotnet/runtime#110228).
+        return Convert.TryToHexStringLower(AsSpan(), destination[..HexLength], out charsWritten);
+#else
         const string Hex = "0123456789abcdef";
         var bytes = AsSpan();
         for (var i = 0; i < bytes.Length; i++)
