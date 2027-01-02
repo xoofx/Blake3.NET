@@ -19,6 +19,10 @@
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
+    <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<Features>$(Features);runtime-async=on</Features>
+	</PropertyGroup>
+
   <ItemGroup>
     <Content Include="runtimes\**\*">
       <PackagePath>%(Identity)</PackagePath>
