@@ -33,7 +33,7 @@ public sealed partial class Hasher : IDisposable
     private const int StateWords = BlockOffset + BlockWords;
     private const int StackWords = Blake3ManagedCore.MaximumDepth * ChainingValueLength;
     private uint[] _state = ArrayPool<uint>.Shared.Rent(StateWords);
-    private uint[] _chainingValueStack = Array.Empty<uint>();
+    private uint[] _chainingValueStack = [];
     private readonly uint _flags;
 
     private ulong _chunkCounter;
@@ -479,9 +479,7 @@ public sealed partial class Hasher : IDisposable
     /// <returns>The calculated 32-byte hash.</returns>
     /// <remarks>This operation is idempotent and does not prevent subsequent updates.</remarks>
     /// <exception cref="ObjectDisposedException">This instance has been disposed.</exception>
-#pragma warning disable CS0465
     public Hash Finalize()
-#pragma warning restore CS0465
     {
         var hash = new Hash();
         Finalize(hash.AsSpan());
@@ -558,12 +556,12 @@ public sealed partial class Hasher : IDisposable
 
         CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_state.AsSpan()));
         ArrayPool<uint>.Shared.Return(_state);
-        _state = Array.Empty<uint>();
+        _state = [];
         if (_chainingValueStack.Length != 0)
         {
             CryptographicOperations.ZeroMemory(MemoryMarshal.AsBytes(_chainingValueStack.AsSpan()));
             ArrayPool<uint>.Shared.Return(_chainingValueStack);
-            _chainingValueStack = Array.Empty<uint>();
+            _chainingValueStack = [];
         }
         _chunkCounter = 0;
         _blockLength = 0;

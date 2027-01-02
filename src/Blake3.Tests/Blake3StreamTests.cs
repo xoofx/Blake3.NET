@@ -19,7 +19,7 @@ namespace Blake3.Tests
             AssertTextAreEqual(HasherTests.BigExpected, blake3Stream.ComputeHash().ToString());
         }
 
-        private static int FillBuffer(Stream stream, ref byte[] buffer)
+        private static int FillBuffer(Blake3Stream stream, ref byte[] buffer)
         {
            int read;
            int totalRead = 0;
@@ -73,6 +73,15 @@ namespace Blake3.Tests
 
             Assert.AreEqual(data.Length, bytesRead);
             AssertTextAreEqual(expected, blake3Stream.ComputeHash().ToString());
+        }
+
+        [Test]
+        public async Task TestHashWriteAsyncMemory()
+        {
+            var stream = new MemoryStream();
+            await using var blake3Stream = new Blake3Stream(stream);
+            await blake3Stream.WriteAsync(HasherTests.BigData.AsMemory());
+            AssertTextAreEqual(HasherTests.BigExpected, blake3Stream.ComputeHash().ToString());
         }
 
         [Test]
