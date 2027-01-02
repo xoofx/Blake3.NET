@@ -97,7 +97,7 @@ public class StreamHashingTests
         var exception = native
             ? Assert.CatchAsync<OperationCanceledException>(async () => await Hasher.HashAsync(stream, source.Token))
             : Assert.CatchAsync<OperationCanceledException>(async () => await ManagedHasher.HashAsync(stream, source.Token));
-        Assert.That(exception.CancellationToken, Is.EqualTo(source.Token));
+        Assert.That(exception.Result.CancellationToken, Is.EqualTo(source.Token));
         Assert.That(stream.CanRead, Is.True);
     }
 
