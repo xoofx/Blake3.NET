@@ -39,7 +39,8 @@ jobs:
         with:
           global-json-file: src/global.json
       - name: Test
-        run: dotnet test src/Blake3.Tests/Blake3.Tests.csproj --configuration Release --runtime ${{ matrix.rid }}
+        working-directory: src
+        run: dotnet test Blake3.Tests/Blake3.Tests.csproj --configuration Release --runtime ${{ matrix.rid }}
 
   build:
     needs: test

@@ -42,7 +42,7 @@ public class Blake3HashAlgorithm : HashAlgorithm
 
     protected override void HashCore(byte[] array, int ibStart, int cbSize)
     {
-        if (array is null) throw new ArgumentNullException(nameof(array));
+        ArgumentNullException.ThrowIfNull(array);
         if ((uint)ibStart > (uint)array.Length) throw new ArgumentOutOfRangeException(nameof(ibStart));
         if ((uint)cbSize > (uint)(array.Length - ibStart)) throw new ArgumentOutOfRangeException(nameof(cbSize));
 
@@ -69,7 +69,7 @@ public class Blake3HashAlgorithm : HashAlgorithm
             return false;
         }
 
-        _hasher.Finalize(destination.Slice(0, Blake3.Hash.Size));
+        _hasher.Finalize(destination[..Blake3.Hash.Size]);
         bytesWritten = Blake3.Hash.Size;
         return true;
     }

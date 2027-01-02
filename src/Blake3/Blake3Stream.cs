@@ -88,7 +88,7 @@ public class Blake3Stream : Stream
 
     public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     {
-        var length = await _stream.ReadAsync(buffer, offset, count, cancellationToken);
+        var length = await _stream.ReadAsync(buffer.AsMemory(offset, count), cancellationToken);
         if (length > 0)
         {
             _hasher.Update(new Span<byte>(buffer, offset, length));
@@ -101,7 +101,7 @@ public class Blake3Stream : Stream
         var length = await _stream.ReadAsync(buffer, cancellationToken);
         if (length > 0)
         {
-            _hasher.Update(buffer.Span.Slice(0, length));
+            _hasher.Update(buffer.Span[..length]);
         }
         return length;
     }
@@ -111,7 +111,7 @@ public class Blake3Stream : Stream
         var length = _stream.Read(buffer);
         if (length > 0)
         {
-            _hasher.Update(buffer.Slice(0, length));
+            _hasher.Update(buffer[..length]);
         }
         return length;
     }
@@ -138,10 +138,19 @@ public class Blake3Stream : Stream
 
     public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
     { 
-        await _stream.WriteAsync(buffer, offset, count, cancellationToken);
+        await _stream.WriteAsync(buffer.AsMemory(offset, count), cancellationToken);
         if (count > 0)
         {
             _hasher.Update(new Span<byte>(buffer, offset, count));
+        }
+    }
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = new CancellationToken())
+    {
+        await _stream.WriteAsync(buffer, cancellationToken);
+        if (buffer.Length > 0)
+        {
+            _hasher.Update(buffer.Span);
         }
     }
 
